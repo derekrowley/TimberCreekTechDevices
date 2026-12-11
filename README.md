@@ -35,3 +35,37 @@ coop_api_key: '"replace-with-a-long-random-key"'
 ```
 
 REST mutation endpoints require this key in the `X-Coop-Api-Key` header.
+
+### Coop Light App
+
+The app in `../coop-light-app` uses Bluetooth for first-time setup and the local
+HTTP API for normal operation.
+
+For a new Hub:
+
+1. Power on the Hub. Its RGBCCT panel flashes dim blue and its encrypted custom
+   GATT setup service becomes available.
+2. Bring the phone near the Hub and tap **Start Bluetooth setup**.
+3. Press the Hub button if the app asks for authorization.
+4. Scan and select a Wi-Fi network, enter its password, and save it over BLE.
+   The app receives the Hub API key from the authorized BLE session.
+5. For a completely off-grid Hub, skip Wi-Fi and use the location/flock baseline
+   step over BLE.
+
+The BLE setup service is available for 10 minutes after boot. Press and hold the
+Hub button for 1.5–5 seconds to re-enable it for another 10 minutes. The app does
+not require the user to join the `CoopLight-Setup` hotspot.
+
+The app uses:
+
+- `GET /api/v1/status` for health, schedule, preset, sensor, and clock information.
+- `POST /api/v1/provision` for location, UTC time, and flock baseline setup.
+- `POST /api/v1/config` for schedule, rest, and manual-off settings.
+- `POST /api/v1/wifi/scan` and `GET /api/v1/wifi/networks` for SSID discovery.
+- `POST /api/v1/preset`, `/api/v1/pair`, and `/api/v1/sync` for controls.
+
+All HTTP mutation endpoints require `X-Coop-Api-Key`. The app stores the key on
+the device and sends it only to the configured hub address. The native app uses
+Capacitor HTTP so local HTTP hubs can be reached without browser CORS or
+mixed-content restrictions; Android cleartext access is enabled in the
+Capacitor configuration.

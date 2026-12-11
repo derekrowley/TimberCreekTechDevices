@@ -8,6 +8,7 @@ esphome:
     - components/solar_photoperiod.h
     - components/espnow_hub.h
     - components/coop_rest_api.h
+    - components/coop_ble_config.h
   on_boot:
     priority: 200
     then:
@@ -15,6 +16,9 @@ esphome:
           CoopSolar::instance().begin();
           CoopEspNowHub::instance().begin();
           CoopRestApi::instance().begin();
+          CoopBleConfig::instance().begin();
+      - delay: 600s
+      - ble.disable:
 
 esp32:
   board: esp32-c3-devkitm-1
@@ -33,8 +37,38 @@ globals:
     restore_value: no
     initial_value: !secret coop_api_key
 
+esp32_ble:
+  id: coop_ble
+  io_capability: none
+  auth_req_mode: bond
+  max_connections: 2
+
+esp32_ble_server:
+  id: coop_ble_server
+  manufacturer: "TimberCreekTech"
+  model: "Smart Coop Hub"
+  services:
+    - uuid: "d9b3e3a0-18a7-4e12-a1a5-2e2bfb403801"
+      advertise: true
+      characteristics:
+        - id: coop_ble_command
+          uuid: "d9b3e3a1-18a7-4e12-a1a5-2e2bfb403801"
+          write: true
+          write_encrypt: true
+          on_write:
+            then:
+              - lambda: |-
+                  CoopBleConfig::instance().handle_command(x, id(coop_wifi));
+        - id: coop_ble_response
+          uuid: "d9b3e3a2-18a7-4e12-a1a5-2e2bfb403801"
+          read: true
+          read_encrypt: true
+          value:
+            data: !lambda return CoopBleConfig::instance().response();
+
 # Standalone resilience: never reboot-loop when off-grid or offline
 wifi:
+  id: coop_wifi
   reboot_timeout: 0s
   ap:
     ssid: "CoopLight-Setup"
@@ -56,9 +90,16 @@ api:
         longitude: float
         utc_epoch: int
         already_lit: bool
+        current_photoperiod_hrs: float
       then:
         - lambda: |-
-            CoopSolar::instance().provision(latitude, longitude, (uint32_t)utc_epoch, already_lit);
+            CoopSolar::instance().provision(
+              latitude,
+              longitude,
+              (uint32_t)utc_epoch,
+              already_lit,
+              current_photoperiod_hrs
+            );
     - action: trigger_espnow_pairing
       then:
         - lambda: |-
@@ -153,10 +194,13 @@ binary_sensor:
         then:
           - lambda: |-
               CoopSolar::instance().cycle_manual_preset();
+              CoopBleConfig::instance().authorize(600);
       - min_length: 1500ms
         max_length: 5000ms
         then:
+          - ble.enable:
           - lambda: |-
+              CoopBleConfig::instance().authorize(600);
               CoopEspNowHub::instance().open_pairing_window(600);
               ESP_LOGI("coop", "10-minute ESP-NOW pairing & AP setup window opened");
 
@@ -322,3 +366,4 @@ interval:
       - lambda: |-
           CoopSolar::instance().tick_1s();
           CoopEspNowHub::instance().tick_1s();
+          CoopBleConfig::instance().tick_1s(id(coop_wifi));
