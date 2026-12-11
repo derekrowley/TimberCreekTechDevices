@@ -27,6 +27,12 @@ esp32:
 logger:
   level: INFO
 
+globals:
+  - id: coop_api_key
+    type: std::string
+    restore_value: no
+    initial_value: !secret coop_api_key
+
 # Standalone resilience: never reboot-loop when off-grid or offline
 wifi:
   reboot_timeout: 0s
@@ -222,6 +228,40 @@ number:
     set_action:
       - lambda: 'CoopSolar::instance().set_daily_increment((uint16_t)x);'
 
+  - platform: template
+    id: dawn_fade_min
+    name: "Dawn Fade (Minutes)"
+    min_value: 0
+    max_value: 30
+    step: 5
+    initial_value: 15
+    optimistic: true
+    restore_value: true
+    set_action:
+      - lambda: 'CoopSolar::instance().set_dawn_fade_minutes((uint16_t)x);'
+
+  - platform: template
+    id: sunrise_overlap_min
+    name: "Sunrise Overlap (Minutes)"
+    min_value: 0
+    max_value: 30
+    step: 5
+    initial_value: 15
+    optimistic: true
+    restore_value: true
+    set_action:
+      - lambda: 'CoopSolar::instance().set_sunrise_overlap_minutes((uint16_t)x);'
+
+text:
+  - platform: template
+    id: custom_start_date
+    name: "Custom Start Date"
+    mode: text
+    optimistic: false
+    lambda: 'return CoopSolar::instance().get_custom_start_date();'
+    set_action:
+      - lambda: 'CoopSolar::instance().set_custom_start_date(x);'
+
 select:
   - platform: template
     id: avian_mode_select
@@ -249,6 +289,16 @@ switch:
       - lambda: 'CoopSolar::instance().set_molt_pause(true);'
     turn_off_action:
       - lambda: 'CoopSolar::instance().set_molt_pause(false);'
+
+  - platform: template
+    id: manual_off_switch
+    name: "Manual Light Off"
+    optimistic: false
+    lambda: 'return CoopSolar::instance().is_manual_off();'
+    turn_on_action:
+      - lambda: 'CoopSolar::instance().set_manual_off(true);'
+    turn_off_action:
+      - lambda: 'CoopSolar::instance().set_manual_off(false);'
 
 text_sensor:
   - platform: template

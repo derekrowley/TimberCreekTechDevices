@@ -26,5 +26,12 @@ wifi:
   password: !secret wifi_password
 
   # use_address: 192.168.x.x
-
 ```
+
+Add `coop_api_key` to `secrets.yaml` as a quoted C++ string literal. For example:
+
+```yaml
+coop_api_key: '"replace-with-a-long-random-key"'
+```
+
+REST mutation endpoints require this key in the `X-Coop-Api-Key` header.

@@ -4,8 +4,11 @@
 #include "solar_photoperiod.h"
 #include "espnow_hub.h"
 #include <cinttypes>
+#include <cerrno>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 
 class CoopRestHandler : public AsyncWebHandler {
  public:
@@ -44,29 +47,60 @@ class CoopRestHandler : public AsyncWebHandler {
     }
 
     if (url == "/api/provision" && request->hasParam("lat") && request->hasParam("lon") && request->hasParam("utc")) {
-      float lat = std::strtof(request->getParam("lat")->value().c_str(), nullptr);
-      float lon = std::strtof(request->getParam("lon")->value().c_str(), nullptr);
-      uint32_t utc = (uint32_t)std::strtoul(request->getParam("utc")->value().c_str(), nullptr, 10);
+      if (!is_authorized(request)) {
+        send_json(request, 401, "{\"error\":\"unauthorized\"}");
+        return;
+      }
+      float lat = 0.0f, lon = 0.0f;
+      uint32_t utc = 0;
+      if (!parse_float(request->getParam("lat")->value(), lat) ||
+          !parse_float(request->getParam("lon")->value(), lon) ||
+          !parse_epoch(request->getParam("utc")->value(), utc)) {
+        send_json(request, 400, "{\"error\":\"invalid_input\"}");
+        return;
+      }
       bool lit = request->hasParam("lit") && (request->getParam("lit")->value() == "1");
-      CoopSolar::instance().provision(lat, lon, utc, lit);
+      if (!CoopSolar::instance().provision(lat, lon, utc, lit)) {
+        send_json(request, 400, "{\"error\":\"invalid_provision\"}");
+        return;
+      }
       send_json(request, 200, "{\"ok\":true}");
       return;
     }
 
     if (url == "/api/sync" && request->hasParam("utc")) {
-      uint32_t utc = (uint32_t)std::strtoul(request->getParam("utc")->value().c_str(), nullptr, 10);
-      CoopSolar::instance().sync_utc_clock(utc, "REST_AUTO_SYNC");
+      if (!is_authorized(request)) {
+        send_json(request, 401, "{\"error\":\"unauthorized\"}");
+        return;
+      }
+      uint32_t utc = 0;
+      if (!parse_epoch(request->getParam("utc")->value(), utc) ||
+          !CoopSolar::instance().sync_utc_clock(utc, "REST_AUTO_SYNC")) {
+        send_json(request, 400, "{\"error\":\"invalid_epoch\"}");
+        return;
+      }
       send_json(request, 200, "{\"ok\":true}");
       return;
     }
 
     if (url == "/api/preset" && request->hasParam("name")) {
-      CoopSolar::instance().set_preset_by_name(request->getParam("name")->value());
+      if (!is_authorized(request)) {
+        send_json(request, 401, "{\"error\":\"unauthorized\"}");
+        return;
+      }
+      if (!CoopSolar::instance().set_preset_by_name(request->getParam("name")->value())) {
+        send_json(request, 400, "{\"error\":\"invalid_preset\"}");
+        return;
+      }
       send_json(request, 200, "{\"ok\":true}");
       return;
     }
 
     if (url == "/api/pair") {
+      if (!is_authorized(request)) {
+        send_json(request, 401, "{\"error\":\"unauthorized\"}");
+        return;
+      }
       CoopEspNowHub::instance().open_pairing_window(600);
       send_json(request, 200, "{\"ok\":true,\"pairing_window_sec\":600}");
       return;
@@ -76,10 +110,37 @@ class CoopRestHandler : public AsyncWebHandler {
   }
 
  private:
+  static bool is_authorized(AsyncWebServerRequest* request) {
+    const std::string& key = id(coop_api_key);
+    if (key.empty() || !request->hasHeader("X-Coop-Api-Key")) return false;
+    const auto header = request->get_header("X-Coop-Api-Key");
+    return header.has_value() && *header == key;
+  }
+
+  static bool parse_float(const std::string& input, float& value) {
+    errno = 0;
+    char* end = nullptr;
+    value = std::strtof(input.c_str(), &end);
+    return errno == 0 && end != input.c_str() && *end == '\0' && std::isfinite(value);
+  }
+
+  static bool parse_epoch(const std::string& input, uint32_t& value) {
+    if (input.empty() || input.front() == '-') return false;
+    errno = 0;
+    char* end = nullptr;
+    const unsigned long long parsed = std::strtoull(input.c_str(), &end, 10);
+    if (errno != 0 || end == input.c_str() || *end != '\0' ||
+        parsed > std::numeric_limits<uint32_t>::max()) {
+      return false;
+    }
+    value = static_cast<uint32_t>(parsed);
+    return true;
+  }
+
   static void add_cors(AsyncWebServerResponse* resp) {
     resp->addHeader("Access-Control-Allow-Origin", "*");
     resp->addHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-    resp->addHeader("Access-Control-Allow-Headers", "Content-Type");
+    resp->addHeader("Access-Control-Allow-Headers", "Content-Type, X-Coop-Api-Key");
   }
 
   static void send_json(AsyncWebServerRequest* request, int code, const char* json) {
@@ -99,6 +160,8 @@ class CoopRestApi {
   void begin() {
     if (esphome::web_server_base::global_web_server_base != nullptr) {
       esphome::web_server_base::global_web_server_base->add_handler(new CoopRestHandler());
+    } else {
+      ESP_LOGE("coop_rest", "Web server base is unavailable");
     }
   }
 };

@@ -5,6 +5,7 @@
 #include <esp_wifi.h>
 #include <esp_random.h>
 #include "coop_nvs.h"
+#include <algorithm>
 #include <cstring>
 
 enum class CoopMsgType : uint8_t {
@@ -41,18 +42,29 @@ static constexpr uint8_t FACTORY_DISCOVERY_KEY[16] = {
 
 class CoopEspNowHub {
  public:
+  static constexpr uint8_t MAX_PAIRED_PEERS = 20;
+
   static CoopEspNowHub& instance() {
     static CoopEspNowHub inst;
     return inst;
   }
 
   void begin() {
-    prefs_.begin("coop_espnow", false);
+    if (!prefs_.begin("coop_espnow", false)) {
+      ESP_LOGE("coop_espnow", "NVS initialization failed");
+      return;
+    }
     if (prefs_.getBytesLength("lmk") == 16) {
-      prefs_.getBytes("lmk", local_master_key_, 16);
+      if (prefs_.getBytes("lmk", local_master_key_, 16) != 16) {
+        ESP_LOGE("coop_espnow", "Failed to read local master key");
+        return;
+      }
     } else {
       esp_fill_random(local_master_key_, 16);
-      prefs_.putBytes("lmk", local_master_key_, 16);
+      if (!prefs_.putBytes("lmk", local_master_key_, 16)) {
+        ESP_LOGE("coop_espnow", "Failed to persist local master key");
+        return;
+      }
     }
 
     if (esp_now_init() != ESP_OK) {
@@ -60,8 +72,11 @@ class CoopEspNowHub {
       return;
     }
 
-    esp_now_set_pmk(FACTORY_DISCOVERY_KEY);
-    esp_now_register_recv_cb(&CoopEspNowHub::on_recv_static);
+    if (esp_now_set_pmk(FACTORY_DISCOVERY_KEY) != ESP_OK ||
+        esp_now_register_recv_cb(&CoopEspNowHub::on_recv_static) != ESP_OK) {
+      ESP_LOGE("coop_espnow", "Failed to configure ESP-NOW");
+      return;
+    }
 
     // Keep pairing open for the first 24 hours out-of-the-box
     pairing_until_ms_ = millis() + 86400000UL;
@@ -98,7 +113,7 @@ class CoopEspNowHub {
   uint8_t pending_mac_[6]{};
 
   static void on_recv_static(const esp_now_recv_info_t* info, const uint8_t* data, int len) {
-    if (!info || !data || len < (int)sizeof(CoopPacket)) return;
+    if (!info || !data || len != (int)sizeof(CoopPacket)) return;
     CoopPacket pkt{};
     std::memcpy(&pkt, data, sizeof(CoopPacket));
     if (std::memcmp(pkt.magic, "COOP", 4) != 0) return;
@@ -116,9 +131,21 @@ class CoopEspNowHub {
     }
 
     if (type == CoopMsgType::TELEMETRY_LUX) {
-      CoopSolar::instance().report_wireless_lux(pkt.val1);
+      if (pkt.node_type != static_cast<uint8_t>(CoopNodeType::LUX_BH1750) ||
+          !is_registered_peer(mac)) {
+        return;
+      }
+      if (!CoopSolar::instance().report_wireless_lux(pkt.val1)) {
+        ESP_LOGW("coop_espnow", "Rejected invalid lux telemetry");
+      }
     } else if (type == CoopMsgType::TELEMETRY_GPS && pkt.utc_epoch > 1700000000UL) {
-      CoopSolar::instance().provision(pkt.val1, pkt.val2, pkt.utc_epoch, false);
+      if (pkt.node_type != static_cast<uint8_t>(CoopNodeType::GPS_NEO6M) ||
+          !is_registered_peer(mac)) {
+        return;
+      }
+      if (!CoopSolar::instance().update_location_and_time(pkt.val1, pkt.val2, pkt.utc_epoch)) {
+        ESP_LOGW("coop_espnow", "Rejected invalid GPS telemetry");
+      }
     }
   }
 
@@ -133,7 +160,7 @@ class CoopEspNowHub {
     peer.channel = primary_ch;
     peer.encrypt = false;
     esp_now_del_peer(mac);
-    esp_now_add_peer(&peer);
+    if (esp_now_add_peer(&peer) != ESP_OK) return;
 
     CoopPacket offer{};
     std::memcpy(offer.magic, "COOP", 4);
@@ -141,42 +168,53 @@ class CoopEspNowHub {
     offer.wifi_channel = primary_ch;
     std::memcpy(offer.lmk, local_master_key_, 16);
 
-    esp_now_send(mac, reinterpret_cast<const uint8_t*>(&offer), sizeof(offer));
+    if (esp_now_send(mac, reinterpret_cast<const uint8_t*>(&offer), sizeof(offer)) != ESP_OK) {
+      esp_now_del_peer(mac);
+      return;
+    }
 
     // Upgrade peer to encrypted LMK session & persist in NVS
     esp_now_del_peer(mac);
     peer.encrypt = true;
     std::memcpy(peer.lmk, local_master_key_, 16);
     if (esp_now_add_peer(&peer) == ESP_OK) {
-      save_peer_mac(mac);
+      if (!save_peer_mac(mac)) {
+        esp_now_del_peer(mac);
+        return;
+      }
       ESP_LOGI("coop_espnow", "Paired encrypted satellite node on Ch %u", primary_ch);
     }
   }
 
-  void save_peer_mac(const uint8_t* mac) {
-    uint8_t count = prefs_.getUChar("p_cnt", 0);
+  bool save_peer_mac(const uint8_t* mac) {
+    uint8_t count = std::min<uint8_t>(prefs_.getUChar("p_cnt", 0), MAX_PAIRED_PEERS);
     for (uint8_t i = 0; i < count; i++) {
       uint8_t existing[6]{};
       char key[12];
       snprintf(key, sizeof(key), "mac_%u", i);
       prefs_.getBytes(key, existing, 6);
-      if (std::memcmp(existing, mac, 6) == 0) return;
+      if (std::memcmp(existing, mac, 6) == 0) return true;
     }
-    if (count >= 7) return;
+    if (count >= MAX_PAIRED_PEERS) return false;
     char key[12];
     snprintf(key, sizeof(key), "mac_%u", count);
-    prefs_.putBytes(key, mac, 6);
-    prefs_.putUChar("p_cnt", count + 1);
+    if (!prefs_.putBytes(key, mac, 6) || !prefs_.putUChar("p_cnt", count + 1)) {
+      ESP_LOGE("coop_espnow", "Failed to persist paired peer");
+      return false;
+    }
     peer_count_ = count + 1;
+    return true;
   }
 
   void restore_saved_peers() {
-    peer_count_ = prefs_.getUChar("p_cnt", 0);
+    const uint8_t stored_count = prefs_.getUChar("p_cnt", 0);
+    const uint8_t count = std::min<uint8_t>(stored_count, MAX_PAIRED_PEERS);
+    peer_count_ = 0;
     uint8_t primary_ch = 1;
     wifi_second_chan_t second_ch;
     esp_wifi_get_channel(&primary_ch, &second_ch);
 
-    for (uint8_t i = 0; i < peer_count_; i++) {
+    for (uint8_t i = 0; i < count; i++) {
       uint8_t mac[6]{};
       char key[12];
       snprintf(key, sizeof(key), "mac_%u", i);
@@ -186,8 +224,21 @@ class CoopEspNowHub {
         peer.channel = primary_ch;
         peer.encrypt = true;
         std::memcpy(peer.lmk, local_master_key_, 16);
-        esp_now_add_peer(&peer);
+        if (esp_now_add_peer(&peer) == ESP_OK) peer_count_++;
       }
     }
+  }
+
+  bool is_registered_peer(const uint8_t* mac) {
+    for (uint8_t i = 0; i < peer_count_; i++) {
+      uint8_t existing[6]{};
+      char key[12];
+      snprintf(key, sizeof(key), "mac_%u", i);
+      if (prefs_.getBytes(key, existing, 6) == 6 &&
+          std::memcmp(existing, mac, 6) == 0) {
+        return true;
+      }
+    }
+    return false;
   }
 };

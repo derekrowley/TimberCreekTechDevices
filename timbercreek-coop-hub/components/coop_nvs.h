@@ -9,8 +9,9 @@ class CoopNvs {
   bool begin(const char* ns_name, bool read_only = false) {
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-      nvs_flash_erase();
-      nvs_flash_init();
+      return false;
+    } else if (err != ESP_OK) {
+      return false;
     }
     return nvs_open(ns_name, read_only ? NVS_READONLY : NVS_READWRITE, &handle_) == ESP_OK;
   }
@@ -20,28 +21,36 @@ class CoopNvs {
     nvs_get_u8(handle_, k, &v);
     return v != 0;
   }
-  void putBool(const char* k, bool v) { nvs_set_u8(handle_, k, v ? 1 : 0); nvs_commit(handle_); }
+  bool putBool(const char* k, bool v) {
+    return nvs_set_u8(handle_, k, v ? 1 : 0) == ESP_OK && nvs_commit(handle_) == ESP_OK;
+  }
 
   uint8_t getUChar(const char* k, uint8_t def = 0) {
     uint8_t v = def;
     nvs_get_u8(handle_, k, &v);
     return v;
   }
-  void putUChar(const char* k, uint8_t v) { nvs_set_u8(handle_, k, v); nvs_commit(handle_); }
+  bool putUChar(const char* k, uint8_t v) {
+    return nvs_set_u8(handle_, k, v) == ESP_OK && nvs_commit(handle_) == ESP_OK;
+  }
 
   uint16_t getUShort(const char* k, uint16_t def = 0) {
     uint16_t v = def;
     nvs_get_u16(handle_, k, &v);
     return v;
   }
-  void putUShort(const char* k, uint16_t v) { nvs_set_u16(handle_, k, v); nvs_commit(handle_); }
+  bool putUShort(const char* k, uint16_t v) {
+    return nvs_set_u16(handle_, k, v) == ESP_OK && nvs_commit(handle_) == ESP_OK;
+  }
 
   uint32_t getUInt(const char* k, uint32_t def = 0) {
     uint32_t v = def;
     nvs_get_u32(handle_, k, &v);
     return v;
   }
-  void putUInt(const char* k, uint32_t v) { nvs_set_u32(handle_, k, v); nvs_commit(handle_); }
+  bool putUInt(const char* k, uint32_t v) {
+    return nvs_set_u32(handle_, k, v) == ESP_OK && nvs_commit(handle_) == ESP_OK;
+  }
 
   float getFloat(const char* k, float def = 0.0f) {
     uint32_t raw = 0;
@@ -50,11 +59,10 @@ class CoopNvs {
     std::memcpy(&f, &raw, sizeof(float));
     return f;
   }
-  void putFloat(const char* k, float v) {
+  bool putFloat(const char* k, float v) {
     uint32_t raw = 0;
     std::memcpy(&raw, &v, sizeof(float));
-    nvs_set_u32(handle_, k, raw);
-    nvs_commit(handle_);
+    return nvs_set_u32(handle_, k, raw) == ESP_OK && nvs_commit(handle_) == ESP_OK;
   }
 
   size_t getBytesLength(const char* k) {
@@ -65,9 +73,8 @@ class CoopNvs {
     size_t len = max_len;
     return (nvs_get_blob(handle_, k, buf, &len) == ESP_OK) ? len : 0;
   }
-  void putBytes(const char* k, const void* buf, size_t len) {
-    nvs_set_blob(handle_, k, buf, len);
-    nvs_commit(handle_);
+  bool putBytes(const char* k, const void* buf, size_t len) {
+    return nvs_set_blob(handle_, k, buf, len) == ESP_OK && nvs_commit(handle_) == ESP_OK;
   }
 
  private:

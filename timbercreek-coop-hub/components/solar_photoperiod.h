@@ -3,6 +3,7 @@
 #include "coop_nvs.h"
 #include <cmath>
 #include <ctime>
+#include <cstring>
 
 enum class CycleState : uint8_t {
   UNCONFIGURED = 0,
@@ -45,19 +46,28 @@ static constexpr IrKeyMapping IR_KEY_TABLE[] = {
 
 class CoopSolar {
  public:
+  static constexpr uint8_t NVS_SCHEMA_VERSION = 1;
+  static constexpr uint32_t MIN_VALID_EPOCH = 1700000000UL;
+  static constexpr uint32_t MAX_VALID_EPOCH = 4102444800UL;
+
   static CoopSolar& instance() {
     static CoopSolar inst;
     return inst;
   }
 
   void begin() {
-    prefs_.begin("coop_solar", false);
+    if (!prefs_.begin("coop_solar", false)) {
+      ESP_LOGE("coop_solar", "NVS initialization failed");
+      return;
+    }
     lat_ = prefs_.getFloat("lat", 0.0f);
     lon_ = prefs_.getFloat("lon", 0.0f);
     configured_ = prefs_.getBool("cfg", false);
     state_ = static_cast<CycleState>(prefs_.getUChar("state", 0));
     step_idx_ = prefs_.getUShort("step_n", 0);
     last_completed_day_ = prefs_.getUInt("last_day", 0);
+    last_completed_epoch_ = prefs_.getUInt("last_epoch", 0);
+    outage_recovery_epoch_ = prefs_.getUInt("recovery_ep", 0);
     last_sync_epoch_ = prefs_.getUInt("sync_ep", 0);
     boot_epoch_ = prefs_.getUInt("last_ep", 0);
     boot_millis_ = millis();
@@ -69,18 +79,40 @@ class CoopSolar {
     dawn_fade_min_ = prefs_.getUShort("fade_m", 15);
     overlap_min_ = prefs_.getUShort("ovlp_m", 15);
     molt_paused_ = prefs_.getBool("molt", false);
+    manual_off_ = prefs_.getBool("manual_off", false);
+    target_steps_ = prefs_.getUShort("t_steps", 0);
+    accumulated_on_seconds_today_ = prefs_.getUInt("on_secs", 0);
+    lux_paired_ = prefs_.getBool("lux_present", false);
+    missed_window_alert_ = prefs_.getBool("missed_fault", false);
+    custom_start_day_ = prefs_.getUInt("start_day", 0);
 
-    if (configured_ && boot_epoch_ > 1700000000UL) {
+    if (last_completed_epoch_ == 0 && last_completed_day_ > 0) {
+      last_completed_epoch_ = last_completed_day_ * 86400UL;
+    }
+
+    const uint8_t schema = prefs_.getUChar("schema", 0);
+    if (schema < NVS_SCHEMA_VERSION) {
+      if (state_ == CycleState::RAMPING && step_idx_ > 0) step_idx_--;
+      save_state();
+      ESP_LOGI("coop_solar", "Migrated NVS state to schema v%u", NVS_SCHEMA_VERSION);
+    }
+
+    if (configured_ && boot_epoch_ > MIN_VALID_EPOCH) {
       evaluate_outage_recovery(boot_epoch_);
     }
   }
 
   // Called via REST /api/provision, BLE/HA service, or Phase 3 GPS ESP-NOW packet
-  void provision(float lat, float lon, uint32_t utc_epoch, bool already_lit) {
+  bool provision(float lat, float lon, uint32_t utc_epoch, bool already_lit) {
+    if (!is_valid_location(lat, lon) || !is_valid_epoch(utc_epoch)) {
+      ESP_LOGE("coop_solar", "Rejected invalid provision data");
+      return false;
+    }
+
     lat_ = lat;
     lon_ = lon;
     configured_ = true;
-    sync_utc_clock(utc_epoch, "PROVISION");
+    if (!sync_utc_clock(utc_epoch, "PROVISION")) return false;
 
     double day_len = 0.0, sr_utc = 0.0, ss_utc = 0.0;
     compute_solar_utc(utc_epoch, lat_, lon_, day_len, sr_utc, ss_utc);
@@ -89,26 +121,49 @@ class CoopSolar {
       double deficit_min = std::max(0.0, (target_hrs_ - day_len) * 60.0);
       step_idx_ = (uint16_t)std::ceil(deficit_min / (double)daily_inc_min_);
       state_ = CycleState::ACTIVE;
+      target_steps_ = step_idx_;
     } else {
       step_idx_ = 0;
-      state_ = (day_len <= fall_start_hrs_) ? CycleState::RAMPING : CycleState::IDLE;
+      state_ = should_start_ramp(utc_epoch / 86400UL, day_len) ? CycleState::RAMPING : CycleState::IDLE;
+      target_steps_ = (state_ == CycleState::RAMPING)
+          ? (uint16_t)std::ceil(std::max(0.0, (target_hrs_ - day_len) * 60.0) / daily_inc_min_)
+          : 0;
     }
 
-    prefs_.putFloat("lat", lat_);
-    prefs_.putFloat("lon", lon_);
-    prefs_.putBool("cfg", true);
-    save_state();
+    if (!prefs_.putFloat("lat", lat_) || !prefs_.putFloat("lon", lon_) ||
+        !prefs_.putBool("cfg", true)) {
+      ESP_LOGE("coop_solar", "Failed to persist provision data");
+      return false;
+    }
+    return save_state();
   }
 
-  void sync_utc_clock(uint32_t utc_epoch, const char* source) {
-    if (utc_epoch < 1700000000UL) return;
+  bool update_location_and_time(float lat, float lon, uint32_t utc_epoch) {
+    if (!is_valid_location(lat, lon) || !is_valid_epoch(utc_epoch)) return false;
+    lat_ = lat;
+    lon_ = lon;
+    configured_ = true;
+    if (!sync_utc_clock(utc_epoch, "GPS")) return false;
+    if (!prefs_.putFloat("lat", lat_) || !prefs_.putFloat("lon", lon_) ||
+        !prefs_.putBool("cfg", true)) {
+      ESP_LOGE("coop_solar", "Failed to persist GPS location");
+      return false;
+    }
+    return true;
+  }
+
+  bool sync_utc_clock(uint32_t utc_epoch, const char* source) {
+    if (!is_valid_epoch(utc_epoch)) return false;
     boot_epoch_ = utc_epoch;
     boot_millis_ = millis();
     last_sync_epoch_ = utc_epoch;
     time_sync_needed_ = false;
-    prefs_.putUInt("sync_ep", last_sync_epoch_);
-    prefs_.putUInt("last_ep", utc_epoch);
+    if (!prefs_.putUInt("sync_ep", last_sync_epoch_) || !prefs_.putUInt("last_ep", utc_epoch)) {
+      ESP_LOGE("coop_solar", "Failed to persist UTC clock");
+      return false;
+    }
     ESP_LOGI("coop_solar", "UTC clock synced (%lu) via %s", (unsigned long)utc_epoch, source);
+    return true;
   }
 
   uint32_t current_utc() const {
@@ -116,14 +171,65 @@ class CoopSolar {
     return boot_epoch_ + ((millis() - boot_millis_) / 1000UL);
   }
 
-  void set_target_hours(float h) { target_hrs_ = std::min(14.0f, std::max(12.0f, h)); prefs_.putFloat("t_hrs", target_hrs_); }
-  void set_fall_start_hours(float h) { fall_start_hrs_ = h; prefs_.putFloat("f_hrs", h); }
-  void set_spring_stop_hours(float h) { spring_stop_hrs_ = h; prefs_.putFloat("s_hrs", h); }
-  void set_daily_increment(uint16_t m) { daily_inc_min_ = m; prefs_.putUShort("inc_m", m); }
-  void set_molt_pause(bool p) { molt_paused_ = p; prefs_.putBool("molt", p); }
+  bool set_target_hours(float h) {
+    if (!std::isfinite(h) || h < 12.0f || h > 14.0f) return false;
+    target_hrs_ = h;
+    target_steps_ = 0;
+    return prefs_.putFloat("t_hrs", target_hrs_);
+  }
+  bool set_fall_start_hours(float h) {
+    if (!std::isfinite(h) || h < 9.0f || h > 13.0f) return false;
+    fall_start_hrs_ = h;
+    return prefs_.putFloat("f_hrs", h);
+  }
+  bool set_spring_stop_hours(float h) {
+    if (!std::isfinite(h) || h < 11.0f || h > 14.0f) return false;
+    spring_stop_hrs_ = h;
+    return prefs_.putFloat("s_hrs", h);
+  }
+  bool set_daily_increment(uint16_t m) {
+    if (m < 5 || m > 30) return false;
+    daily_inc_min_ = m;
+    target_steps_ = 0;
+    return prefs_.putUShort("inc_m", m);
+  }
+  bool set_dawn_fade_minutes(uint16_t m) {
+    if (m > 30) return false;
+    dawn_fade_min_ = m;
+    return prefs_.putUShort("fade_m", m);
+  }
+  bool set_sunrise_overlap_minutes(uint16_t m) {
+    if (m > 30) return false;
+    overlap_min_ = m;
+    return prefs_.putUShort("ovlp_m", m);
+  }
+  bool set_custom_start_date(const std::string& date) {
+    uint32_t day = 0;
+    if (!date.empty() && !parse_date_to_day(date, day)) return false;
+    custom_start_day_ = day;
+    return prefs_.putUInt("start_day", day);
+  }
+  bool set_molt_pause(bool p) {
+    molt_paused_ = p;
+    return prefs_.putBool("molt", p);
+  }
+  void set_manual_off(bool off) {
+    if (off) {
+      manual_preset_ = AvianPreset::AUTO_SCHEDULE;
+      manual_expiry_ms_ = 0;
+      manual_off_ = true;
+    } else {
+      manual_off_ = false;
+    }
+    save_state();
+  }
 
-  void set_preset_by_name(const std::string& name) {
-    if (name == "LAYING_DEFAULT") activate_manual_preset(AvianPreset::LAYING_DEFAULT, 0);
+  bool set_preset_by_name(const std::string& name) {
+    bool valid = true;
+    if (name == "AUTO_SCHEDULE") {
+      manual_preset_ = AvianPreset::AUTO_SCHEDULE;
+      manual_expiry_ms_ = 0;
+    } else if (name == "LAYING_DEFAULT") activate_manual_preset(AvianPreset::LAYING_DEFAULT, 0);
     else if (name == "ANTI_PECK_RED") activate_manual_preset(AvianPreset::ANTI_PECK_RED, 0);
     else if (name == "COMFORT_CALM") activate_manual_preset(AvianPreset::COMFORT_CALM, 3600);
     else if (name == "SHELL_GROWTH") activate_manual_preset(AvianPreset::SHELL_GROWTH, 0);
@@ -132,21 +238,28 @@ class CoopSolar {
     else {
       manual_preset_ = AvianPreset::AUTO_SCHEDULE;
       manual_expiry_ms_ = 0;
+      valid = false;
     }
+    if (valid) manual_off_ = false;
+    save_state();
+    return valid;
   }
 
   void activate_manual_preset(AvianPreset preset, uint32_t timeout_sec) {
-    // Safety guardrail: ANTI_PECK_RED stimulates reproductive hormones; restrict to daytime/morning
-    if (preset == AvianPreset::ANTI_PECK_RED && is_strict_night()) {
+    // Safety guardrail: ANTI_PECK_RED stimulates reproductive hormones; restrict to morning/daytime
+    if (preset == AvianPreset::ANTI_PECK_RED && !is_morning_daytime()) {
       ESP_LOGW("coop_solar", "Blocked ANTI_PECK_RED at night; falling back to NIGHT_CHECK");
       preset = AvianPreset::NIGHT_CHECK;
       timeout_sec = 900;
     }
+    manual_off_ = false;
     manual_preset_ = preset;
     manual_expiry_ms_ = (timeout_sec > 0) ? (millis() + timeout_sec * 1000UL) : 0;
+    save_state();
   }
 
   void cycle_manual_preset() {
+    manual_off_ = false;
     uint8_t next = (static_cast<uint8_t>(manual_preset_) + 1) % 7;
     AvianPreset p = static_cast<AvianPreset>(next);
     uint32_t to = (p == AvianPreset::INSPECTION) ? 1800 : (p == AvianPreset::NIGHT_CHECK ? 900 : 0);
@@ -159,10 +272,11 @@ class CoopSolar {
       if (entry.command == cmd) {
         std::string act = entry.action;
         if (act == "POWER_TOGGLE") {
-          if (manual_preset_ == AvianPreset::AUTO_SCHEDULE) activate_manual_preset(AvianPreset::INSPECTION, 1800);
+          if (manual_off_) set_manual_off(false);
+          else if (manual_preset_ == AvianPreset::AUTO_SCHEDULE) activate_manual_preset(AvianPreset::INSPECTION, 1800);
           else activate_manual_preset(AvianPreset::AUTO_SCHEDULE, 0);
         } else if (act == "POWER_OFF") {
-          activate_manual_preset(AvianPreset::AUTO_SCHEDULE, 0);
+          set_manual_off(true);
         } else if (act == "BRIGHT_UP") {
           brightness_scale_ = std::min(1.0f, brightness_scale_ + 0.1f);
         } else if (act == "BRIGHT_DOWN") {
@@ -198,18 +312,28 @@ class CoopSolar {
   }
 
   // Called by Phase 2 Wireless Lux Sensor over ESP-NOW
-  void report_wireless_lux(float lux) {
+  bool report_wireless_lux(float lux) {
+    if (!std::isfinite(lux) || lux < 0.0f || lux > 65535.0f) return false;
     latest_lux_ = lux;
     last_lux_ms_ = millis();
-    lux_paired_ = true;
+    if (!lux_paired_) {
+      lux_paired_ = true;
+      if (!prefs_.putBool("lux_present", true)) {
+        ESP_LOGE("coop_solar", "Failed to persist lux sensor state");
+        return false;
+      }
+    }
+    return true;
   }
 
   void tick_1s() {
     uint32_t now = current_utc();
 
     // Persist epoch every 15 minutes for outage recovery
-    if (now > 1700000000UL && (now - last_persisted_ep_) >= 900) {
-      prefs_.putUInt("last_ep", now);
+    if (now > MIN_VALID_EPOCH && (now - last_persisted_ep_) >= 900) {
+      if (!prefs_.putUInt("last_ep", now)) {
+        ESP_LOGE("coop_solar", "Failed to persist RTC epoch");
+      }
       last_persisted_ep_ = now;
     }
 
@@ -227,13 +351,17 @@ class CoopSolar {
     // Manual override active
     if (manual_preset_ != AvianPreset::AUTO_SCHEDULE) {
       apply_preset_pwm(manual_preset_, brightness_scale_);
+      verify_closed_loop_lux(true, manual_preset_);
+      update_status_led();
       return;
     }
 
-    // Unconfigured, paused, or invalid clock -> lights off
-    if (!configured_ || molt_paused_ || now < 1700000000UL) {
+    // Unconfigured, paused, manually off, or invalid clock -> lights off
+    if (!configured_ || molt_paused_ || manual_off_ || now < MIN_VALID_EPOCH) {
       scheduled_active_ = false;
       apply_raw_pwm(0, 0, 0, 0, 0);
+      verify_closed_loop_lux(false, AvianPreset::AUTO_SCHEDULE);
+      update_status_led();
       return;
     }
 
@@ -248,24 +376,32 @@ class CoopSolar {
     if (day_len_hrs >= spring_stop_hrs_ && (state_ == CycleState::ACTIVE || state_ == CycleState::RAMPING)) {
       state_ = CycleState::IDLE;
       step_idx_ = 0;
+      target_steps_ = 0;
       save_state();
-    } else if (state_ == CycleState::IDLE && day_len_hrs <= fall_start_hrs_) {
+    } else if (state_ == CycleState::IDLE && should_start_ramp(today_day_num, day_len_hrs)) {
       state_ = CycleState::RAMPING;
       step_idx_ = 0;
+      target_steps_ = (uint16_t)std::ceil(max_deficit_steps(day_len_hrs));
       save_state();
     }
 
     if (state_ == CycleState::IDLE || day_len_hrs >= target_hrs_) {
       scheduled_active_ = false;
       apply_raw_pwm(0, 0, 0, 0, 0);
-      verify_closed_loop_lux(false);
+      verify_closed_loop_lux(false, AvianPreset::AUTO_SCHEDULE);
+      update_status_led();
       return;
+    }
+
+    if (state_ == CycleState::RAMPING && target_steps_ == 0) {
+      target_steps_ = (uint16_t)std::ceil(max_deficit_steps(day_len_hrs));
+      save_state();
     }
 
     // Morning-only window calculation (never adds evening light)
     double max_deficit_hrs = std::max(0.0, (double)target_hrs_ - day_len_hrs);
     double supp_hrs = (state_ == CycleState::RAMPING)
-        ? std::min((step_idx_ * (double)daily_inc_min_) / 60.0, max_deficit_hrs)
+        ? std::min(((step_idx_ + 1) * (double)daily_inc_min_) / 60.0, max_deficit_hrs)
         : max_deficit_hrs;
 
     double active_target_hrs = day_len_hrs + supp_hrs;
@@ -280,35 +416,43 @@ class CoopSolar {
     if (rel_now >= t_on && rel_now < t_off && supp_hrs > 0.01) {
       scheduled_active_ = true;
       window_seen_today_ = true;
+      accumulated_on_seconds_today_++;
 
       // Smooth dawn fade-in
       double elapsed_min = (rel_now - t_on) * 60.0;
       float fade = (dawn_fade_min_ > 0) ? std::min(1.0f, (float)(elapsed_min / dawn_fade_min_)) : 1.0f;
       apply_preset_pwm(AvianPreset::LAYING_DEFAULT, fade * brightness_scale_);
-      verify_closed_loop_lux(true);
+      verify_closed_loop_lux(true, AvianPreset::LAYING_DEFAULT);
     } else {
       if (scheduled_active_ && window_seen_today_ && last_completed_day_ != today_day_num) {
         // Morning window finished -> advance ramp step once per completed day
         last_completed_day_ = today_day_num;
+        last_completed_epoch_ = now;
+        outage_recovery_epoch_ = 0;
+        missed_window_alert_ = false;
         if (state_ == CycleState::RAMPING) {
           step_idx_++;
-          if ((step_idx_ * (double)daily_inc_min_) / 60.0 >= max_deficit_hrs) {
+          if ((step_idx_ + 1) >= target_steps_ ||
+              ((step_idx_ + 1) * (double)daily_inc_min_) / 60.0 >= max_deficit_hrs) {
             state_ = CycleState::ACTIVE;
           }
         }
+        accumulated_on_seconds_today_ = 0;
         save_state();
       }
       scheduled_active_ = false;
       apply_raw_pwm(0, 0, 0, 0, 0);
-      verify_closed_loop_lux(false);
+      verify_closed_loop_lux(false, AvianPreset::AUTO_SCHEDULE);
     }
+    update_status_led();
   }
 
   std::string get_state_string() const {
     if (molt_paused_) return "MOLT_PAUSED";
+    if (manual_off_) return "MANUAL_OFF";
     switch (state_) {
       case CycleState::IDLE: return "IDLE";
-      case CycleState::RAMPING: return "RAMPING (Step " + std::to_string(step_idx_) + ")";
+      case CycleState::RAMPING: return "RAMPING (Step " + std::to_string(step_idx_ + 1) + ")";
       case CycleState::ACTIVE: return "ACTIVE";
       default: return "UNCONFIGURED";
     }
@@ -324,6 +468,28 @@ class CoopSolar {
 
   bool is_time_sync_needed() const { return time_sync_needed_; }
   uint32_t get_last_sync_epoch() const { return last_sync_epoch_; }
+  bool is_manual_off() const { return manual_off_; }
+
+  std::string get_custom_start_date() const {
+    if (custom_start_day_ == 0) return "";
+    uint32_t z = custom_start_day_ + 719468UL;
+    uint32_t era = z / 146097UL;
+    uint32_t doe = z - era * 146097UL;
+    uint32_t yoe = (doe - doe / 1460UL + doe / 36524UL - doe / 146096UL) / 365UL;
+    uint32_t year = yoe + era * 400UL;
+    uint32_t doy = doe - (365UL * yoe + yoe / 4UL - yoe / 100UL);
+    uint32_t mp = (5UL * doy + 2UL) / 153UL;
+    uint32_t day = doy - (153UL * mp + 2UL) / 5UL + 1UL;
+    uint32_t month = mp < 10UL ? mp + 3UL : mp - 9UL;
+    year += (month <= 2UL) ? 1UL : 0UL;
+    std::string year_text = std::to_string(year);
+    std::string month_text = std::to_string(month);
+    std::string day_text = std::to_string(day);
+    if (year_text.size() < 4) year_text.insert(0, 4 - year_text.size(), '0');
+    if (month_text.size() < 2) month_text.insert(0, 1, '0');
+    if (day_text.size() < 2) day_text.insert(0, 1, '0');
+    return year_text + "-" + month_text + "-" + day_text;
+  }
 
  private:
   CoopNvs prefs_;
@@ -332,6 +498,8 @@ class CoopSolar {
   CycleState state_ = CycleState::UNCONFIGURED;
   uint16_t step_idx_ = 0;
   uint32_t last_completed_day_ = 0;
+  uint32_t last_completed_epoch_ = 0;
+  uint32_t outage_recovery_epoch_ = 0;
   uint32_t last_sync_epoch_ = 0;
   uint32_t boot_epoch_ = 0;
   uint32_t boot_millis_ = 0;
@@ -339,7 +507,11 @@ class CoopSolar {
 
   float target_hrs_ = 14.0f, fall_start_hrs_ = 11.0f, spring_stop_hrs_ = 12.0f;
   uint16_t daily_inc_min_ = 15, dawn_fade_min_ = 15, overlap_min_ = 15;
+  uint16_t target_steps_ = 0;
+  uint32_t accumulated_on_seconds_today_ = 0;
+  uint32_t custom_start_day_ = 0;
   bool molt_paused_ = false;
+  bool manual_off_ = false;
   bool ir_pair_requested_ = false;
 
   AvianPreset manual_preset_ = AvianPreset::AUTO_SCHEDULE;
@@ -359,40 +531,69 @@ class CoopSolar {
   bool fault_light_off_ = false;
   bool fault_stuck_on_ = false;
 
-  void save_state() {
-    prefs_.putUChar("state", static_cast<uint8_t>(state_));
-    prefs_.putUShort("step_n", step_idx_);
-    prefs_.putUInt("last_day", last_completed_day_);
+  bool save_state() {
+    const bool ok =
+        prefs_.putUChar("schema", NVS_SCHEMA_VERSION) &&
+        prefs_.putUChar("state", static_cast<uint8_t>(state_)) &&
+        prefs_.putUShort("step_n", step_idx_) &&
+        prefs_.putUShort("t_steps", target_steps_) &&
+        prefs_.putUInt("last_day", last_completed_day_) &&
+        prefs_.putUInt("last_epoch", last_completed_epoch_) &&
+        prefs_.putUInt("recovery_ep", outage_recovery_epoch_) &&
+        prefs_.putUInt("on_secs", accumulated_on_seconds_today_) &&
+        prefs_.putBool("missed_fault", missed_window_alert_) &&
+        prefs_.putBool("manual_off", manual_off_);
+    if (!ok) ESP_LOGE("coop_solar", "Failed to persist cycle state");
+    return ok;
   }
 
   void evaluate_outage_recovery(uint32_t estimated_now) {
+    if (outage_recovery_epoch_ != 0 && outage_recovery_epoch_ >= last_completed_epoch_) return;
     uint32_t today = estimated_now / 86400UL;
-    if (last_completed_day_ == 0 || today <= last_completed_day_) return;
-    uint32_t missed_days = today - last_completed_day_;
+    uint32_t last_completed_day = last_completed_epoch_ / 86400UL;
+    if (last_completed_epoch_ == 0 || today <= last_completed_day) return;
+    uint32_t missed_days = today - last_completed_day;
+    missed_window_alert_ = true;
     if (missed_days == 1) {
-      missed_window_alert_ = true;
+      // Keep the current ramp step after one missed morning.
     } else if (missed_days >= 2 && state_ == CycleState::RAMPING) {
-      uint16_t back = (uint16_t)std::min<uint32_t>(step_idx_, missed_days - 1);
+      uint16_t back = (uint16_t)std::min<uint32_t>(step_idx_, missed_days);
       step_idx_ -= back;
-      save_state();
     }
+    outage_recovery_epoch_ = estimated_now;
+    save_state();
   }
 
   bool is_strict_night() const {
     uint32_t now = current_utc();
-    if (!configured_ || now < 1700000000UL) return false;
+    if (!configured_ || now < MIN_VALID_EPOCH) return false;
     double d = 0, sr = 0, ss = 0;
     compute_solar_utc(now, lat_, lon_, d, sr, ss);
     double hr = (double)(now % 86400UL) / 3600.0;
     return (sr < ss) ? (hr < sr || hr > ss) : (hr > ss && hr < sr);
   }
 
-  void verify_closed_loop_lux(bool expected_on) {
-    if (!lux_paired_ || (millis() - last_lux_ms_) > 180000UL) return;
+  bool is_morning_daytime() const {
+    uint32_t now = current_utc();
+    if (!configured_ || now < MIN_VALID_EPOCH) return false;
+    double d = 0, sr = 0, ss = 0;
+    compute_solar_utc(now, lat_, lon_, d, sr, ss);
+    double hr = (double)(now % 86400UL) / 3600.0;
+    return hr >= sr && hr < 12.0;
+  }
+
+  void verify_closed_loop_lux(bool expected_on, AvianPreset preset) {
+    if (!lux_paired_) return;
+    const bool lux_stale = (millis() - last_lux_ms_) > 180000UL;
+    if (lux_stale) {
+      fault_light_off_ = expected_on;
+      fault_stuck_on_ = false;
+      return;
+    }
     if (expected_on) {
       if (light_on_since_ms_ == 0) light_on_since_ms_ = millis();
       if ((millis() - light_on_since_ms_) > 60000UL) {
-        fault_light_off_ = (latest_lux_ < 10.0f);
+        fault_light_off_ = (latest_lux_ < minimum_lux_for(preset));
       }
       fault_stuck_on_ = false;
     } else {
@@ -400,6 +601,83 @@ class CoopSolar {
       fault_light_off_ = false;
       fault_stuck_on_ = (is_strict_night() && latest_lux_ > 15.0f);
     }
+  }
+
+  static float minimum_lux_for(AvianPreset preset) {
+    switch (preset) {
+      case AvianPreset::LAYING_DEFAULT: return 40.0f;
+      case AvianPreset::ANTI_PECK_RED: return 15.0f;
+      case AvianPreset::COMFORT_CALM: return 5.0f;
+      case AvianPreset::SHELL_GROWTH: return 40.0f;
+      case AvianPreset::INSPECTION: return 80.0f;
+      case AvianPreset::NIGHT_CHECK: return 0.0f;
+      default: return 0.0f;
+    }
+  }
+
+  bool is_valid_location(float lat, float lon) const {
+    return std::isfinite(lat) && std::isfinite(lon) && lat >= -90.0f && lat <= 90.0f &&
+           lon >= -180.0f && lon <= 180.0f;
+  }
+
+  static bool is_valid_epoch(uint32_t epoch) {
+    return epoch >= MIN_VALID_EPOCH && epoch <= MAX_VALID_EPOCH;
+  }
+
+  bool should_start_ramp(uint32_t today, double day_len_hrs) const {
+    return day_len_hrs <= fall_start_hrs_ &&
+           (custom_start_day_ == 0 || today >= custom_start_day_);
+  }
+
+  double max_deficit_steps(double day_len_hrs) const {
+    const double deficit_min = std::max(0.0, (target_hrs_ - day_len_hrs) * 60.0);
+    return deficit_min / daily_inc_min_;
+  }
+
+  static bool parse_date_to_day(const std::string& date, uint32_t& day) {
+    if (date.size() != 10 || date[4] != '-' || date[7] != '-') return false;
+    for (size_t i = 0; i < date.size(); i++) {
+      if (i == 4 || i == 7) continue;
+      if (date[i] < '0' || date[i] > '9') return false;
+    }
+    const int year = std::stoi(date.substr(0, 4));
+    const int month = std::stoi(date.substr(5, 2));
+    const int day_of_month = std::stoi(date.substr(8, 2));
+    if (year < 2023 || year > 2100 || month < 1 || month > 12 ||
+        day_of_month < 1 || day_of_month > 31) return false;
+
+    const auto days_before_month = [](int y, int m) {
+      static constexpr int DAYS[] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
+      int days = DAYS[m - 1];
+      if (m > 2 && ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0)) days++;
+      return days;
+    };
+    const bool leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    static constexpr int DAYS_IN_MONTH[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    if (day_of_month > DAYS_IN_MONTH[month - 1] + (month == 2 && leap ? 1 : 0)) return false;
+
+    const uint32_t years = static_cast<uint32_t>(year - 1970);
+    const uint32_t leap_days = (year - 1) / 4 - 1969 / 4 -
+                               ((year - 1) / 100 - 1969 / 100) +
+                               ((year - 1) / 400 - 1969 / 400);
+    day = years * 365 + leap_days + days_before_month(year, month) + day_of_month - 1;
+    return true;
+  }
+
+  void update_status_led() {
+    const char* fault = get_fault_string().c_str();
+    if (std::strcmp(fault, "OK") == 0) {
+      id(hub_status_led).turn_on();
+      return;
+    }
+
+    uint8_t blinks = 1;
+    if (std::strcmp(fault, "FAULT_LIGHT_OFF") == 0) blinks = 2;
+    else if (std::strcmp(fault, "FAULT_STUCK_ON") == 0) blinks = 3;
+    else if (std::strcmp(fault, "FAULT_MISSED_WINDOW") == 0) blinks = 4;
+    const uint32_t phase = (millis() / 250UL) % 10UL;
+    if (phase < blinks * 2 && (phase % 2 == 0)) id(hub_status_led).turn_on();
+    else id(hub_status_led).turn_off();
   }
 
   void apply_preset_pwm(AvianPreset p, float scale) {
