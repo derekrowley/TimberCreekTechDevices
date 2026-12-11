@@ -1,0 +1,12 @@
+substitutions:
+  name: coop-light-hub
+  friendly_name: "TimberCreek Smart Coop Hub"
+
+# packages:
+   timbercreek.coop.hub: github://derekrowley/TimberCreekTechDevices/timbercreek-coop-hub/smart-coop-hub.yaml
+  
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+  # use_address: 192.168.x.x
