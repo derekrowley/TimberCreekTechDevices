@@ -20,6 +20,14 @@ substitutions:
 
 packages:
   timbercreek_coop_hub: github://derekrowley/TimberCreekTechDevices/timbercreek-coop-hub/coop-light-hub.yaml
+```
+
+When compiling from this workspace, use the local package instead so the
+firmware includes the files in this checkout:
+
+```yaml
+packages:
+  timbercreek_coop_hub: !include timbercreek-coop-hub/coop-light-hub.yaml
 
 wifi:
   ssid: !secret wifi_ssid
