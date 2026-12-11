@@ -1,3 +1,5 @@
+# this is the configuration file for the TimberCreek Coop Light Hub using ESPHome
+
 esphome:
   name: $name
   friendly_name: $friendly_name
