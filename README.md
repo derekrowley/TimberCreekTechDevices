@@ -69,3 +69,8 @@ the device and sends it only to the configured hub address. The native app uses
 Capacitor HTTP so local HTTP hubs can be reached without browser CORS or
 mixed-content restrictions; Android cleartext access is enabled in the
 Capacitor configuration.
+
+For a new Hub, the app first presents the `CoopLight-Setup` captive portal as the
+preferred Wi-Fi setup method. Bluetooth remains an alternate method for a new
+Hub. Once Wi-Fi is configured, the app connects to the Hub through its local REST
+API; Bluetooth setup is not shown for an already configured Hub.
