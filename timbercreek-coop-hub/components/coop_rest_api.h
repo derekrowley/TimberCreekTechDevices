@@ -133,6 +133,49 @@ class CoopRestHandler : public AsyncWebHandler {
       return;
     }
 
+    if (url == "/api/v1/manual-light") {
+      if (!is_authorized(request)) {
+        send_json(request, 401, "{\"error\":\"unauthorized\"}");
+        return;
+      }
+      if (request->hasParam("resume")) {
+        CoopSolar::instance().resume_schedule();
+        send_json(request, 200, "{\"ok\":true}");
+        return;
+      }
+      if (!request->hasParam("on")) {
+        send_json(request, 400, "{\"error\":\"invalid_input\"}");
+        return;
+      }
+      const auto& on_value = request->getParam("on")->value();
+      if (on_value == "0") {
+        CoopSolar::instance().set_manual_off(true);
+        send_json(request, 200, "{\"ok\":true}");
+        return;
+      }
+      if (on_value != "1" || !request->hasParam("duration_sec") ||
+          !request->hasParam("r") || !request->hasParam("g") ||
+          !request->hasParam("b") || !request->hasParam("cw") ||
+          !request->hasParam("ww")) {
+        send_json(request, 400, "{\"error\":\"invalid_input\"}");
+        return;
+      }
+      uint32_t duration_sec = 0;
+      float r = 0.0f, g = 0.0f, b = 0.0f, cw = 0.0f, ww = 0.0f;
+      if (!parse_uint32(request->getParam("duration_sec")->value(), duration_sec) ||
+          !parse_float(request->getParam("r")->value(), r) ||
+          !parse_float(request->getParam("g")->value(), g) ||
+          !parse_float(request->getParam("b")->value(), b) ||
+          !parse_float(request->getParam("cw")->value(), cw) ||
+          !parse_float(request->getParam("ww")->value(), ww) ||
+          !CoopSolar::instance().activate_manual_override(r, g, b, cw, ww, duration_sec)) {
+        send_json(request, 400, "{\"error\":\"invalid_manual_light\"}");
+        return;
+      }
+      send_json(request, 200, "{\"ok\":true}");
+      return;
+    }
+
     if ((url == "/api/preset" || url == "/api/v1/preset") && request->hasParam("name")) {
       if (!is_authorized(request)) {
         send_json(request, 401, "{\"error\":\"unauthorized\"}");
@@ -153,49 +196,6 @@ class CoopRestHandler : public AsyncWebHandler {
       if (!CoopSolar::instance().set_preset_by_name(
               request->getParam("name")->value(), duration_sec)) {
         send_json(request, 400, "{\"error\":\"invalid_preset\"}");
-        return;
-      }
-
-      if (url == "/api/v1/manual-light") {
-        if (!is_authorized(request)) {
-          send_json(request, 401, "{\"error\":\"unauthorized\"}");
-          return;
-        }
-        if (request->hasParam("resume")) {
-          CoopSolar::instance().resume_schedule();
-          send_json(request, 200, "{\"ok\":true}");
-          return;
-        }
-        if (!request->hasParam("on")) {
-          send_json(request, 400, "{\"error\":\"invalid_input\"}");
-          return;
-        }
-        const auto& on_value = request->getParam("on")->value();
-        if (on_value == "0") {
-          CoopSolar::instance().set_manual_off(true);
-          send_json(request, 200, "{\"ok\":true}");
-          return;
-        }
-        if (on_value != "1" || !request->hasParam("duration_sec") ||
-            !request->hasParam("r") || !request->hasParam("g") ||
-            !request->hasParam("b") || !request->hasParam("cw") ||
-            !request->hasParam("ww")) {
-          send_json(request, 400, "{\"error\":\"invalid_input\"}");
-          return;
-        }
-        uint32_t duration_sec = 0;
-        float r = 0.0f, g = 0.0f, b = 0.0f, cw = 0.0f, ww = 0.0f;
-        if (!parse_uint32(request->getParam("duration_sec")->value(), duration_sec) ||
-            !parse_float(request->getParam("r")->value(), r) ||
-            !parse_float(request->getParam("g")->value(), g) ||
-            !parse_float(request->getParam("b")->value(), b) ||
-            !parse_float(request->getParam("cw")->value(), cw) ||
-            !parse_float(request->getParam("ww")->value(), ww) ||
-            !CoopSolar::instance().activate_manual_override(r, g, b, cw, ww, duration_sec)) {
-          send_json(request, 400, "{\"error\":\"invalid_manual_light\"}");
-          return;
-        }
-        send_json(request, 200, "{\"ok\":true}");
         return;
       }
       send_json(request, 200, "{\"ok\":true}");

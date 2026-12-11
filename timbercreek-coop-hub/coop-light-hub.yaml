@@ -179,18 +179,20 @@ light:
     warm_white_color_temperature: 2700 K
     color_interlock: false
     restore_mode: ALWAYS_OFF
-    on_state:
+    on_turn_on:
       - lambda: |-
           if (!id(manual_override_ready)) return;
           auto values = id(coop_light).remote_values;
-          if (values.is_on()) {
-            float r = 0.0f, g = 0.0f, b = 0.0f, cw = 0.0f, ww = 0.0f;
-            values.as_rgbww(&r, &g, &b, &cw, &ww, false);
-            CoopSolar::instance().activate_manual_override(
-              r, g, b, cw, ww,
-              (uint32_t)(id(manual_override_duration_min).state * 60.0f)
-            );
-          } else if (!CoopSolar::instance().is_auto_reverting_manual_override()) {
+          float r = 0.0f, g = 0.0f, b = 0.0f, cw = 0.0f, ww = 0.0f;
+          values.as_rgbww(&r, &g, &b, &cw, &ww, false);
+          CoopSolar::instance().activate_manual_override(
+            r, g, b, cw, ww,
+            (uint32_t)(id(manual_override_duration_min).state * 60.0f)
+          );
+    on_turn_off:
+      - lambda: |-
+          if (!id(manual_override_ready)) return;
+          if (!CoopSolar::instance().is_auto_reverting_manual_override()) {
             CoopSolar::instance().set_manual_off(true);
           }
 
