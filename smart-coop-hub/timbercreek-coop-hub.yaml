@@ -1,0 +1,281 @@
+substitutions:
+  name: coop-light-hub
+  friendly_name: "TimberCreek Smart Coop Hub"
+
+# packages:
+#   timbercreek.coop.hub: github://KaufHA/kauf-rgbww-bulbs/kauf-bulb.yaml
+
+esphome:
+  name: $name
+  friendly_name: $friendly_name
+  platformio_options:
+    board_build.flash_mode: dio
+  includes:
+    - timbercreek_components/coop_nvs.h
+    - timbercreek_components/solar_photoperiod.h
+    - timbercreek_components/espnow_hub.h
+    - timbercreek_components/coop_rest_api.h
+  on_boot:
+    priority: 200
+    then:
+      - lambda: |-
+          CoopSolar::instance().begin();
+          CoopEspNowHub::instance().begin();
+          CoopRestApi::instance().begin();
+
+esp32:
+  board: esp32-c3-devkitm-1
+  variant: esp32c3
+  framework:
+    type: esp-idf
+    sdkconfig_options:
+      CONFIG_ESP_WIFI_ESPNOW_MAX_ENCRYPT_NUM: "7"
+
+logger:
+  level: INFO
+
+# Standalone resilience: never reboot-loop when off-grid or offline
+wifi:
+  reboot_timeout: 0s
+  ap:
+    ssid: "CoopLight-Setup"
+    ap_timeout: 15s
+
+captive_portal:
+
+# BLE Improv sets Wi-Fi credentials; once provisioned, BLE can sleep to free C3 SRAM
+improv_ble:
+  authorizer: onboard_button
+  status_indicator: hub_status_led
+
+api:
+  reboot_timeout: 0s
+  actions:
+    - action: set_coop_location
+      variables:
+        latitude: float
+        longitude: float
+        utc_epoch: int
+        already_lit: bool
+      then:
+        - lambda: |-
+            CoopSolar::instance().provision(latitude, longitude, (uint32_t)utc_epoch, already_lit);
+    - action: trigger_espnow_pairing
+      then:
+        - lambda: |-
+            CoopEspNowHub::instance().open_pairing_window(600);
+
+ota:
+  - platform: esphome
+
+time:
+  - platform: sntp
+    id: sntp_time
+    timezone: UTC
+    on_time_sync:
+      then:
+        - lambda: |-
+            auto now = id(sntp_time).now();
+            if (now.is_valid()) {
+              CoopSolar::instance().sync_utc_clock((uint32_t)now.timestamp, "NTP");
+            }
+
+
+# Local HTTP REST Server for Off-Grid SoftAP & Local Wi-Fi App Provisioning
+web_server:
+  id: coop_web_base
+  port: 80
+  local: true
+  allowed_origins:
+    - "*"
+  enable_private_network_access: true
+
+# ==============================================================================
+# ATHOM ESP32-C3 RGBCCT HARDWARE PINOUT (>= 5 kHz PWM prevents avian flicker)
+# ==============================================================================
+output:
+  - platform: gpio
+    id: hub_status_led
+    pin:
+      number: GPIO8
+      inverted: true
+      ignore_strapping_warning: true
+  - platform: ledc
+    id: pwm_red
+    pin: GPIO5
+    frequency: 5000Hz
+  - platform: ledc
+    id: pwm_green
+    pin: GPIO6
+    frequency: 5000Hz
+  - platform: ledc
+    id: pwm_blue
+    pin: GPIO3
+    frequency: 5000Hz
+  - platform: ledc
+    id: pwm_cw
+    pin: GPIO4
+    frequency: 5000Hz
+  - platform: ledc
+    id: pwm_ww
+    pin: GPIO7
+    frequency: 5000Hz
+
+light:
+  - platform: rgbww
+    id: coop_light
+    name: "Coop RGBCCT Light"
+    red: pwm_red
+    green: pwm_green
+    blue: pwm_blue
+    cold_white: pwm_cw
+    warm_white: pwm_ww
+    cold_white_color_temperature: 6500 K
+    warm_white_color_temperature: 2700 K
+    color_interlock: false
+    restore_mode: ALWAYS_OFF
+
+# ==============================================================================
+# ONBOARD BUTTON (GPIO9) & IR REMOTE RECEIVER (GPIO10)
+# ==============================================================================
+binary_sensor:
+  - platform: gpio
+    id: onboard_button
+    pin:
+      number: GPIO9
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+      ignore_strapping_warning: true
+    on_click:
+      - min_length: 50ms
+        max_length: 800ms
+        then:
+          - lambda: |-
+              CoopSolar::instance().cycle_manual_preset();
+      - min_length: 1500ms
+        max_length: 5000ms
+        then:
+          - lambda: |-
+              CoopEspNowHub::instance().open_pairing_window(600);
+              ESP_LOGI("coop", "10-minute ESP-NOW pairing & AP setup window opened");
+
+remote_receiver:
+  pin:
+    number: GPIO10
+    inverted: true
+    mode:
+      input: true
+      pullup: true
+  dump: nec
+  on_nec:
+    then:
+      - lambda: |-
+          CoopSolar::instance().handle_ir_nec(x.address, x.command);
+          if (CoopSolar::instance().consume_ir_pair_request()) {
+            CoopEspNowHub::instance().open_pairing_window(600);
+          }
+
+# ==============================================================================
+# EXPOSED PARAMETERS & DIAGNOSTICS (Home Assistant + Local REST)
+# ==============================================================================
+number:
+  - platform: template
+    id: target_photoperiod_hrs
+    name: "Target Photoperiod (Hours)"
+    min_value: 12.0
+    max_value: 14.0
+    step: 0.25
+    initial_value: 14.0
+    optimistic: true
+    restore_value: true
+    set_action:
+      - lambda: 'CoopSolar::instance().set_target_hours(x);'
+
+  - platform: template
+    id: fall_start_daylight_hrs
+    name: "Fall Start Daylight Threshold (Hours)"
+    min_value: 9.0
+    max_value: 13.0
+    step: 0.25
+    initial_value: 11.0
+    optimistic: true
+    restore_value: true
+    set_action:
+      - lambda: 'CoopSolar::instance().set_fall_start_hours(x);'
+
+  - platform: template
+    id: spring_stop_daylight_hrs
+    name: "Spring Stop Daylight Cutoff (Hours)"
+    min_value: 11.0
+    max_value: 14.0
+    step: 0.25
+    initial_value: 12.0
+    optimistic: true
+    restore_value: true
+    set_action:
+      - lambda: 'CoopSolar::instance().set_spring_stop_hours(x);'
+
+  - platform: template
+    id: daily_increment_min
+    name: "Daily Ramp Increment (Min)"
+    min_value: 5
+    max_value: 30
+    step: 5
+    initial_value: 15
+    optimistic: true
+    restore_value: true
+    set_action:
+      - lambda: 'CoopSolar::instance().set_daily_increment((uint16_t)x);'
+
+select:
+  - platform: template
+    id: avian_mode_select
+    name: "Avian Lighting Preset"
+    options:
+      - "AUTO_SCHEDULE"
+      - "LAYING_DEFAULT"
+      - "ANTI_PECK_RED"
+      - "COMFORT_CALM"
+      - "SHELL_GROWTH"
+      - "INSPECTION"
+      - "NIGHT_CHECK"
+    initial_option: "AUTO_SCHEDULE"
+    optimistic: true
+    set_action:
+      - lambda: 'CoopSolar::instance().set_preset_by_name(x);'
+
+switch:
+  - platform: template
+    id: molt_pause_switch
+    name: "Molt or Flock Rest Pause"
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    turn_on_action:
+      - lambda: 'CoopSolar::instance().set_molt_pause(true);'
+    turn_off_action:
+      - lambda: 'CoopSolar::instance().set_molt_pause(false);'
+
+text_sensor:
+  - platform: template
+    id: cycle_state_sensor
+    name: "Photoperiod Cycle State"
+    update_interval: 15s
+    lambda: 'return CoopSolar::instance().get_state_string();'
+
+  - platform: template
+    id: active_fault_sensor
+    name: "Coop System Fault or Alert"
+    update_interval: 15s
+    lambda: 'return CoopSolar::instance().get_fault_string();'
+
+# ==============================================================================
+# 1-SECOND DETERMINISTIC SCHEDULER & PWM DRIVER LOOP
+# ==============================================================================
+interval:
+  - interval: 1s
+    then:
+      - lambda: |-
+          CoopSolar::instance().tick_1s();
+          CoopEspNowHub::instance().tick_1s();
