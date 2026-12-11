@@ -28,13 +28,23 @@ wifi:
   # use_address: 192.168.x.x
 ```
 
-Add `coop_api_key` to `secrets.yaml` as a quoted C++ string literal. For example:
+The repository includes a public default API key so a Hub can compile without
+additional configuration:
+
+```yaml
+coop_api_key: '"coop-light-default-api-key"'
+```
+
+For a secure installation, replace it in `secrets.yaml` with a long random key,
+using a quoted C++ string literal:
 
 ```yaml
 coop_api_key: '"replace-with-a-long-random-key"'
 ```
 
-REST mutation endpoints require this key in the `X-Coop-Api-Key` header.
+The app is preconfigured with the default key. When you change the key in
+`secrets.yaml`, update the Hub API key in the app's Setup page and reflash the
+Hub. REST mutation endpoints require this key in the `X-Coop-Api-Key` header.
 
 ### Coop Light App
 
