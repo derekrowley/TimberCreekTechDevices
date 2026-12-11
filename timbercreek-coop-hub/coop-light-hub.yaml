@@ -4,10 +4,10 @@ esphome:
   platformio_options:
     board_build.flash_mode: dio
   includes:
-    - timbercreek_components/coop_nvs.h
-    - timbercreek_components/solar_photoperiod.h
-    - timbercreek_components/espnow_hub.h
-    - timbercreek_components/coop_rest_api.h
+    - components/coop_nvs.h
+    - components/solar_photoperiod.h
+    - components/espnow_hub.h
+    - components/coop_rest_api.h
   on_boot:
     priority: 200
     then:

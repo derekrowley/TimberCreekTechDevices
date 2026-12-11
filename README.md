@@ -18,8 +18,8 @@ substitutions:
   name: coop-light-hub
   friendly_name: "TimberCreek Smart Coop Hub"
 
-# packages:
-   timbercreek.coop.hub: github://derekrowley/TimberCreekTechDevices/timbercreek-coop-hub/smart-coop-hub.yaml
+packages:
+  timbercreek_coop_hub: github://derekrowley/TimberCreekTechDevices/timbercreek-coop-hub/coop-light-hub.yaml
   
 wifi:
   ssid: !secret wifi_ssid
