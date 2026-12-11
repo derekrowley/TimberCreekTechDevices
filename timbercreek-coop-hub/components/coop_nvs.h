@@ -1,3 +1,5 @@
+// CoopNvs provides a wrapper around the ESP32 NVS (Non-Volatile Storage) API for easy storage and retrieval of various data types.
+
 #pragma once
 #include <nvs_flash.h>
 #include <nvs.h>

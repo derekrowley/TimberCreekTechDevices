@@ -1,3 +1,5 @@
+// CoopSolar manages the solar photoperiod calculations and state for the TimberCreek Coop Hub, including provisioning, outage recovery, and daily light cycle management.
+
 #pragma once
 #include "esphome.h"
 #include "coop_nvs.h"

@@ -1,3 +1,5 @@
+// CoopEspNowHub manages ESP-NOW communication for the TimberCreek Coop Hub, including peer discovery, pairing, and telemetry handling.
+
 #pragma once
 #include "esphome.h"
 #include "solar_photoperiod.h"

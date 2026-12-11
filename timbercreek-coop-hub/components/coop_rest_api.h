@@ -1,3 +1,5 @@
+// CoopRestApi provides REST API endpoints for the TimberCreek Coop Hub, including status reporting and provisioning.
+
 #pragma once
 #include "esphome.h"
 #include "esphome/components/web_server_base/web_server_base.h"

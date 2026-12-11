@@ -1,3 +1,5 @@
+// CoopBleConfig handles BLE commands for the TimberCreek Coop Hub, including WiFi provisioning and scanning.
+
 #pragma once
 #include "esphome.h"
 #include "esphome/components/wifi/wifi_component.h"

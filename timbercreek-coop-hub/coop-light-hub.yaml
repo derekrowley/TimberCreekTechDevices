@@ -1,4 +1,6 @@
 # this is the configuration file for the TimberCreek Coop Light Hub using ESPHome
+# It includes setup for CoopSolar (solar photoperiod management), CoopEspNowHub (ESP-NOW communication),
+# CoopRestApi (REST API endpoints), and CoopBleConfig (BLE provisioning and commands).
 
 esphome:
   name: $name
