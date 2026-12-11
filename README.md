@@ -20,10 +20,11 @@ substitutions:
 
 packages:
   timbercreek_coop_hub: github://derekrowley/TimberCreekTechDevices/timbercreek-coop-hub/coop-light-hub.yaml
-  
+
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
 
   # use_address: 192.168.x.x
+
 ```
