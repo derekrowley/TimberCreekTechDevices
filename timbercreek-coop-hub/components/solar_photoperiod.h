@@ -234,6 +234,8 @@ class CoopSolar {
     if (off) {
       manual_preset_ = AvianPreset::AUTO_SCHEDULE;
       manual_expiry_ms_ = 0;
+      manual_override_active_ = false;
+      manual_override_expiry_ms_ = 0;
       manual_off_ = true;
     } else {
       manual_off_ = false;
@@ -241,17 +243,25 @@ class CoopSolar {
     save_state();
   }
 
-  bool set_preset_by_name(const std::string& name) {
+  void resume_schedule() {
+    manual_off_ = false;
+    manual_preset_ = AvianPreset::AUTO_SCHEDULE;
+    manual_expiry_ms_ = 0;
+    manual_override_active_ = false;
+    manual_override_expiry_ms_ = 0;
+    save_state();
+  }
+
+  bool set_preset_by_name(const std::string& name, uint32_t timeout_sec = 0) {
     bool valid = true;
     if (name == "AUTO_SCHEDULE") {
-      manual_preset_ = AvianPreset::AUTO_SCHEDULE;
-      manual_expiry_ms_ = 0;
-    } else if (name == "LAYING_DEFAULT") activate_manual_preset(AvianPreset::LAYING_DEFAULT, 0);
-    else if (name == "ANTI_PECK_RED") activate_manual_preset(AvianPreset::ANTI_PECK_RED, 0);
-    else if (name == "COMFORT_CALM") activate_manual_preset(AvianPreset::COMFORT_CALM, 3600);
-    else if (name == "SHELL_GROWTH") activate_manual_preset(AvianPreset::SHELL_GROWTH, 0);
-    else if (name == "INSPECTION") activate_manual_preset(AvianPreset::INSPECTION, 1800);
-    else if (name == "NIGHT_CHECK") activate_manual_preset(AvianPreset::NIGHT_CHECK, 900);
+      resume_schedule();
+    } else if (name == "LAYING_DEFAULT") activate_manual_preset(AvianPreset::LAYING_DEFAULT, timeout_sec);
+    else if (name == "ANTI_PECK_RED") activate_manual_preset(AvianPreset::ANTI_PECK_RED, timeout_sec);
+    else if (name == "COMFORT_CALM") activate_manual_preset(AvianPreset::COMFORT_CALM, timeout_sec);
+    else if (name == "SHELL_GROWTH") activate_manual_preset(AvianPreset::SHELL_GROWTH, timeout_sec);
+    else if (name == "INSPECTION") activate_manual_preset(AvianPreset::INSPECTION, timeout_sec);
+    else if (name == "NIGHT_CHECK") activate_manual_preset(AvianPreset::NIGHT_CHECK, timeout_sec);
     else {
       manual_preset_ = AvianPreset::AUTO_SCHEDULE;
       manual_expiry_ms_ = 0;
@@ -272,7 +282,32 @@ class CoopSolar {
     manual_off_ = false;
     manual_preset_ = preset;
     manual_expiry_ms_ = (timeout_sec > 0) ? (millis() + timeout_sec * 1000UL) : 0;
+    manual_override_active_ = false;
+    manual_override_expiry_ms_ = 0;
     save_state();
+  }
+
+  bool activate_manual_override(float r, float g, float b, float cw, float ww,
+                                uint32_t timeout_sec) {
+    if (!std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b) ||
+        !std::isfinite(cw) || !std::isfinite(ww) ||
+        r < 0.0f || r > 1.0f || g < 0.0f || g > 1.0f ||
+        b < 0.0f || b > 1.0f || cw < 0.0f || cw > 1.0f ||
+        ww < 0.0f || ww > 1.0f || timeout_sec < 60 || timeout_sec > 28800) {
+      return false;
+    }
+    manual_off_ = false;
+    manual_preset_ = AvianPreset::AUTO_SCHEDULE;
+    manual_expiry_ms_ = 0;
+    manual_override_active_ = true;
+    manual_override_expiry_ms_ = millis() + timeout_sec * 1000UL;
+    manual_override_r_ = r;
+    manual_override_g_ = g;
+    manual_override_b_ = b;
+    manual_override_cw_ = cw;
+    manual_override_ww_ = ww;
+    save_state();
+    return true;
   }
 
   void cycle_manual_preset() {
@@ -363,6 +398,27 @@ class CoopSolar {
     if (manual_preset_ != AvianPreset::AUTO_SCHEDULE && manual_expiry_ms_ > 0 && millis() >= manual_expiry_ms_) {
       manual_preset_ = AvianPreset::AUTO_SCHEDULE;
       manual_expiry_ms_ = 0;
+    }
+
+    if (manual_override_active_ && manual_override_expiry_ms_ > 0 &&
+        millis() >= manual_override_expiry_ms_) {
+      manual_override_active_ = false;
+      manual_override_expiry_ms_ = 0;
+      save_state();
+      auto_reverting_manual_override_ = true;
+      esphome::light::LightColorValues off;
+      off.set_state(false);
+      id(coop_light).set_external_state(off);
+      auto_reverting_manual_override_ = false;
+    }
+
+    if (manual_override_active_) {
+      apply_raw_pwm(manual_override_r_, manual_override_g_, manual_override_b_,
+                    manual_override_cw_, manual_override_ww_);
+      verify_closed_loop_lux(true, AvianPreset::LAYING_DEFAULT,
+                             maximum_output_level(AvianPreset::LAYING_DEFAULT, 1.0f));
+      update_status_led();
+      return;
     }
 
     // Manual override active
@@ -477,6 +533,7 @@ class CoopSolar {
   }
 
   std::string get_state_string() const {
+    if (manual_override_active_) return "MANUAL_OVERRIDE";
     if (molt_paused_) return "MOLT_PAUSED";
     if (manual_off_) return "MANUAL_OFF";
     switch (state_) {
@@ -498,6 +555,14 @@ class CoopSolar {
   bool is_time_sync_needed() const { return time_sync_needed_; }
   uint32_t get_last_sync_epoch() const { return last_sync_epoch_; }
   bool is_manual_off() const { return manual_off_; }
+  bool is_manual_override_active() const { return manual_override_active_; }
+  bool is_auto_reverting_manual_override() const { return auto_reverting_manual_override_; }
+  uint32_t get_manual_override_remaining_seconds() const {
+    if (!manual_override_active_ || manual_override_expiry_ms_ == 0) return 0;
+    const uint32_t remaining_ms = manual_override_expiry_ms_ > millis()
+        ? manual_override_expiry_ms_ - millis() : 0;
+    return (remaining_ms + 999UL) / 1000UL;
+  }
   bool is_configured() const { return configured_; }
   bool is_molt_paused() const { return molt_paused_; }
   bool is_lux_sensor_present() const { return lux_paired_; }
@@ -518,6 +583,7 @@ class CoopSolar {
   float get_brightness_percent() const { return brightness_scale_ * 100.0f; }
 
   std::string get_active_preset_name() const {
+    if (manual_override_active_) return "MANUAL_OVERRIDE";
     if (manual_preset_ != AvianPreset::AUTO_SCHEDULE) {
       return preset_name(manual_preset_);
     }
@@ -570,6 +636,11 @@ class CoopSolar {
 
   AvianPreset manual_preset_ = AvianPreset::AUTO_SCHEDULE;
   uint32_t manual_expiry_ms_ = 0;
+  bool manual_override_active_ = false;
+  uint32_t manual_override_expiry_ms_ = 0;
+  float manual_override_r_ = 0.0f, manual_override_g_ = 0.0f, manual_override_b_ = 0.0f;
+  float manual_override_cw_ = 0.0f, manual_override_ww_ = 0.0f;
+  bool auto_reverting_manual_override_ = false;
   float brightness_scale_ = 1.0f;
 
   bool scheduled_active_ = false;

@@ -46,6 +46,7 @@ class CoopRestHandler : public AsyncWebHandler {
                "{\"api_version\":1,\"state\":\"%s\",\"fault\":\"%s\",\"sync_needed\":%s,"
                "\"last_sync\":%" PRIu32 ",\"paired_nodes\":%u,\"pairing_open\":%s,"
                "\"configured\":%s,\"manual_off\":%s,\"molt_paused\":%s,"
+               "\"manual_override\":%s,\"manual_override_remaining_sec\":%" PRIu32 ","
                "\"active_preset\":\"%s\",\"target_photoperiod_hrs\":%.2f,"
                "\"fall_start_daylight_hrs\":%.2f,\"spring_stop_daylight_hrs\":%.2f,"
                "\"daily_increment_min\":%u,\"dawn_fade_min\":%u,"
@@ -64,6 +65,8 @@ class CoopRestHandler : public AsyncWebHandler {
                solar.is_configured() ? "true" : "false",
                solar.is_manual_off() ? "true" : "false",
                solar.is_molt_paused() ? "true" : "false",
+               solar.is_manual_override_active() ? "true" : "false",
+               solar.get_manual_override_remaining_seconds(),
                solar.get_active_preset_name().c_str(),
                solar.get_target_hours(),
                solar.get_fall_start_hours(),
@@ -135,8 +138,64 @@ class CoopRestHandler : public AsyncWebHandler {
         send_json(request, 401, "{\"error\":\"unauthorized\"}");
         return;
       }
-      if (!CoopSolar::instance().set_preset_by_name(request->getParam("name")->value())) {
+      uint32_t duration_sec = 0;
+      if (request->hasParam("duration_sec") &&
+          (!parse_uint32(request->getParam("duration_sec")->value(), duration_sec) ||
+           duration_sec < 60 || duration_sec > 28800)) {
+        send_json(request, 400, "{\"error\":\"invalid_duration\"}");
+        return;
+      }
+      if (request->getParam("name")->value() != "AUTO_SCHEDULE" &&
+          !request->hasParam("duration_sec")) {
+        send_json(request, 400, "{\"error\":\"invalid_duration\"}");
+        return;
+      }
+      if (!CoopSolar::instance().set_preset_by_name(
+              request->getParam("name")->value(), duration_sec)) {
         send_json(request, 400, "{\"error\":\"invalid_preset\"}");
+        return;
+      }
+
+      if (url == "/api/v1/manual-light") {
+        if (!is_authorized(request)) {
+          send_json(request, 401, "{\"error\":\"unauthorized\"}");
+          return;
+        }
+        if (request->hasParam("resume")) {
+          CoopSolar::instance().resume_schedule();
+          send_json(request, 200, "{\"ok\":true}");
+          return;
+        }
+        if (!request->hasParam("on")) {
+          send_json(request, 400, "{\"error\":\"invalid_input\"}");
+          return;
+        }
+        const auto& on_value = request->getParam("on")->value();
+        if (on_value == "0") {
+          CoopSolar::instance().set_manual_off(true);
+          send_json(request, 200, "{\"ok\":true}");
+          return;
+        }
+        if (on_value != "1" || !request->hasParam("duration_sec") ||
+            !request->hasParam("r") || !request->hasParam("g") ||
+            !request->hasParam("b") || !request->hasParam("cw") ||
+            !request->hasParam("ww")) {
+          send_json(request, 400, "{\"error\":\"invalid_input\"}");
+          return;
+        }
+        uint32_t duration_sec = 0;
+        float r = 0.0f, g = 0.0f, b = 0.0f, cw = 0.0f, ww = 0.0f;
+        if (!parse_uint32(request->getParam("duration_sec")->value(), duration_sec) ||
+            !parse_float(request->getParam("r")->value(), r) ||
+            !parse_float(request->getParam("g")->value(), g) ||
+            !parse_float(request->getParam("b")->value(), b) ||
+            !parse_float(request->getParam("cw")->value(), cw) ||
+            !parse_float(request->getParam("ww")->value(), ww) ||
+            !CoopSolar::instance().activate_manual_override(r, g, b, cw, ww, duration_sec)) {
+          send_json(request, 400, "{\"error\":\"invalid_manual_light\"}");
+          return;
+        }
+        send_json(request, 200, "{\"ok\":true}");
         return;
       }
       send_json(request, 200, "{\"ok\":true}");
@@ -299,6 +358,19 @@ class CoopRestHandler : public AsyncWebHandler {
         return false;
       }
       value = static_cast<uint16_t>(parsed);
+      return true;
+  }
+
+  static bool parse_uint32(const std::string& input, uint32_t& value) {
+      if (input.empty() || input.front() == '-') return false;
+      errno = 0;
+      char* end = nullptr;
+      const unsigned long long parsed = std::strtoull(input.c_str(), &end, 10);
+      if (errno != 0 || end == input.c_str() || *end != '\0' ||
+          parsed > std::numeric_limits<uint32_t>::max()) {
+        return false;
+      }
+      value = static_cast<uint32_t>(parsed);
       return true;
   }
 

@@ -80,6 +80,12 @@ Capacitor HTTP so local HTTP hubs can be reached without browser CORS or
 mixed-content restrictions; Android cleartext access is enabled in the
 Capacitor configuration.
 
+The `Coop RGBCCT Light` entity supports a temporary manual override. Turning it
+on captures its RGB, brightness, and color-temperature settings and keeps them
+active for the configured **Manual Override Duration** (1–480 minutes). Turning
+it off activates manual-off mode. Use **Resume schedule** in the app or Home
+Assistant to clear either state and return to automatic photoperiod control.
+
 For a new Hub, the app first presents the `CoopLight-Setup` captive portal as the
 preferred Wi-Fi setup method. Bluetooth remains an alternate method for a new
 Hub. Once Wi-Fi is configured, the app connects to the Hub through its local REST
