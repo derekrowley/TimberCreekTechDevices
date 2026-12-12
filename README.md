@@ -19,7 +19,7 @@ substitutions:
   friendly_name: "TimberCreek Smart Coop Hub"
 
 packages:
-  timbercreek_coop_hub: github://derekrowley/TimberCreekTechDevices/timbercreek-coop-hub/coop-light-hub.yaml@main
+  timbercreek_coop_hub: github://derekrowley/TimberCreekTechDevices/timbercreek-coop-hub/coop-light-hub.yaml@2b7f828c97ac3196369cca8051f3e595e1828cc1
 ```
 
 When compiling from this workspace, use the local package instead so the
