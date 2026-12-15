@@ -39,6 +39,8 @@ esp32:
   variant: esp32c3
   framework:
     type: esp-idf
+    advanced:
+      flash_chip: generic
     sdkconfig_options:
       CONFIG_ESP_WIFI_ESPNOW_MAX_ENCRYPT_NUM: "7"
 
