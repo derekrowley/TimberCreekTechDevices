@@ -412,6 +412,7 @@ class CoopSolar {
       off.set_state(false);
       id(coop_light).set_external_state(off);
       auto_reverting_manual_override_ = false;
+      scheduled_light_state_ = false;
     }
 
     if (manual_override_active_) {
@@ -434,6 +435,7 @@ class CoopSolar {
     // Unconfigured, paused, manually off, or invalid clock -> lights off
     if (!configured_ || molt_paused_ || manual_off_ || now < MIN_VALID_EPOCH) {
       scheduled_active_ = false;
+      sync_schedule_light_state(false, "schedule unavailable");
       if (!configured_ && now < MIN_VALID_EPOCH) {
         const bool blue_on = (millis() / 500UL) % 2UL == 0;
         apply_raw_pwm(0, 0, blue_on ? 0.08f : 0.0f, 0, 0);
@@ -470,6 +472,7 @@ class CoopSolar {
 
     if (state_ == CycleState::IDLE || day_len_hrs >= target_hrs_) {
       scheduled_active_ = false;
+      sync_schedule_light_state(false, "cycle inactive");
       apply_raw_pwm(0, 0, 0, 0, 0);
       verify_closed_loop_lux(false, AvianPreset::AUTO_SCHEDULE);
       update_status_led();
@@ -501,6 +504,7 @@ class CoopSolar {
 
     if (rel_now >= t_on && rel_now < t_off && supp_hrs > 0.01) {
       scheduled_active_ = true;
+      sync_schedule_light_state(true, "schedule window");
       window_seen_today_ = true;
       accumulated_on_seconds_today_++;
 
@@ -528,6 +532,7 @@ class CoopSolar {
         save_state();
       }
       scheduled_active_ = false;
+      sync_schedule_light_state(false, "schedule window ended");
       apply_raw_pwm(0, 0, 0, 0, 0);
       verify_closed_loop_lux(false, AvianPreset::AUTO_SCHEDULE);
     }
@@ -646,6 +651,7 @@ class CoopSolar {
   float brightness_scale_ = 1.0f;
 
   bool scheduled_active_ = false;
+  bool scheduled_light_state_ = false;
   bool window_seen_today_ = false;
   bool missed_window_alert_ = false;
   bool time_sync_needed_ = false;
@@ -777,6 +783,23 @@ class CoopSolar {
       case AvianPreset::NIGHT_CHECK: return 0.0f;
       default: return 0.0f;
     }
+  }
+
+  void sync_schedule_light_state(bool active, const char* reason) {
+    if (scheduled_light_state_ == active) return;
+
+    scheduled_light_state_ = active;
+    esphome::light::LightColorValues values;
+    values.set_state(active);
+    if (active) {
+      values.set_rgbww(0.25f * brightness_scale_, 0.0f, 0.0f,
+                       0.0f, 0.85f * brightness_scale_);
+    }
+
+    id(schedule_state_sync) = true;
+    id(coop_light).set_external_state(values);
+    id(schedule_state_sync) = false;
+    ESP_LOGI("coop_solar", "Schedule light %s (%s)", active ? "ON" : "OFF", reason);
   }
 
   bool is_valid_location(float lat, float lon) const {

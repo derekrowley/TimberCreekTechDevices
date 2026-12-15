@@ -45,6 +45,10 @@ globals:
     type: bool
     restore_value: no
     initial_value: "false"
+  - id: schedule_state_sync
+    type: bool
+    restore_value: no
+    initial_value: "false"
 
 esp32_ble:
   id: coop_ble
@@ -186,6 +190,7 @@ light:
     on_turn_on:
       - lambda: |-
           if (!id(manual_override_ready)) return;
+          if (id(schedule_state_sync)) return;
           auto values = id(coop_light).remote_values;
           float r = 0.0f, g = 0.0f, b = 0.0f, cw = 0.0f, ww = 0.0f;
           values.as_rgbww(&r, &g, &b, &cw, &ww, false);
@@ -196,6 +201,7 @@ light:
     on_turn_off:
       - lambda: |-
           if (!id(manual_override_ready)) return;
+          if (id(schedule_state_sync)) return;
           if (!CoopSolar::instance().is_auto_reverting_manual_override()) {
             CoopSolar::instance().set_manual_off(true);
           }
