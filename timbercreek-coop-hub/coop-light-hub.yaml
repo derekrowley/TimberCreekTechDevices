@@ -44,6 +44,8 @@ esp32:
     sdkconfig_options:
       CONFIG_ESP_WIFI_ESPNOW_MAX_ENCRYPT_NUM: "7"
 
+asdfasdf:
+
 logger:
   level: INFO
 
