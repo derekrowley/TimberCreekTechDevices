@@ -136,7 +136,8 @@ class CoopRestHandler : public AsyncWebHandler {
       return;
     }
 
-    if (url == "/api/v1/manual-light") {
+    if (url == "/api/manual-light" || url == "/api/v1/manual-light") {
+      ESP_LOGI("coop_rest", "We made it to the manual-light handler!");
       if (!is_authorized(request)) {
         send_json(request, 401, "{\"error\":\"unauthorized\"}");
         return;
@@ -406,6 +407,7 @@ class CoopRestApi {
   }
 
   void begin() {
+    ESP_LOGI("coop_rest", "We made it to CoopRestApi::begin!");
     esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_SCAN_DONE,
                                &CoopRestApi::on_wifi_scan_done, nullptr);
     if (esphome::web_server_base::global_web_server_base != nullptr) {
