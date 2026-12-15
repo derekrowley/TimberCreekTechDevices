@@ -792,8 +792,12 @@ class CoopSolar {
     esphome::light::LightColorValues values;
     values.set_state(active);
     if (active) {
-      values.set_rgbww(0.25f * brightness_scale_, 0.0f, 0.0f,
-                       0.0f, 0.85f * brightness_scale_);
+      values.set_color_mode(esphome::light::ColorMode::RGB_COLD_WARM_WHITE);
+      values.set_red(0.25f * brightness_scale_);
+      values.set_green(0.0f);
+      values.set_blue(0.0f);
+      values.set_cold_white(0.0f);
+      values.set_warm_white(0.85f * brightness_scale_);
     }
 
     id(schedule_state_sync) = true;
