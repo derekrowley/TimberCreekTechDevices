@@ -2,12 +2,15 @@
 # It includes setup for CoopSolar (solar photoperiod management), CoopEspNowHub (ESP-NOW communication),
 # CoopRestApi (REST API endpoints), and CoopBleConfig (BLE provisioning and commands).
 
+substitutions:
+  coop_firmware_version: "1.0.1"
+
 esphome:
   name: $name
   friendly_name: $friendly_name
   project:
     name: "timbercreektech.coop-light-hub"
-    version: "1.0.1"
+    version: "${coop_firmware_version}"
   platformio_options:
     board_build.flash_mode: dio
   includes:
@@ -20,7 +23,7 @@ esphome:
     priority: 200
     then:
       - logger.log:
-          format: "Firmware version: 1.0.1"
+          format: "Firmware version: ${coop_firmware_version}"
           level: INFO
       - lambda: |-
           CoopSolar::instance().begin();
