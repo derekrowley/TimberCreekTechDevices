@@ -5,6 +5,9 @@
 esphome:
   name: $name
   friendly_name: $friendly_name
+  project:
+    name: "timbercreektech.coop-light-hub"
+    version: "1.0.1"
   platformio_options:
     board_build.flash_mode: dio
   includes:
@@ -16,6 +19,9 @@ esphome:
   on_boot:
     priority: 200
     then:
+      - logger.log:
+          format: "Firmware version: 1.0.1"
+          level: INFO
       - lambda: |-
           CoopSolar::instance().begin();
           CoopEspNowHub::instance().begin();
