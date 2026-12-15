@@ -7,20 +7,29 @@ ecosystem.
 This device is the smart chicken coop light designed to maximize egg laying production
 while minimize avian stress.
 
-### Manually Creating YAML Config
+### Creating a New Hub in ESPHome Builder
 
-You can manually create a yaml file for a new Smart Coop Hub Light using the following yaml code.
+When creating a new device in ESPHome Builder, paste the following YAML into
+the device configuration:
 
-Optionally, uncomment the use_address line and set it to the IP address of the corresponding bulb to initially flash the bulb.  Delete the use_address line after flashing once.
-
-```
+```yaml
 substitutions:
   name: coop-light-hub
   friendly_name: "TimberCreek Smart Coop Hub"
 
 packages:
   timbercreek_coop_hub: github://derekrowley/TimberCreekTechDevices/timbercreek-coop-hub/coop-light-hub.yaml@2b7f828c97ac3196369cca8051f3e595e1828cc1
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+  # For the first flash only, uncomment and set this to the Hub's IP address.
+  # use_address: 192.168.x.x
 ```
+
+Configure `wifi_ssid` and `wifi_password` in ESPHome Builder's secrets before
+installing. Remove the `use_address` line after the initial flash.
 
 When compiling from this workspace, use the local package instead so the
 firmware includes the files in this checkout:
