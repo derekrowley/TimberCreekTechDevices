@@ -2,6 +2,17 @@ substitutions:
   name: coop-light-hub
   friendly_name: "TimberCreek Smart Coop Hub"
 
+esphome:
+  project:
+    name: "timbercreektech.coop-light-hub"
+    version: "2b7f828c"
+  on_boot:
+    priority: 250
+    then:
+      - logger.log:
+          format: "Firmware version: 2b7f828c"
+          level: INFO
+
 packages:
   timbercreek_coop_hub: github://derekrowley/TimberCreekTechDevices/timbercreek-coop-hub/coop-light-hub.yaml@2b7f828c97ac3196369cca8051f3e595e1828cc1
 
