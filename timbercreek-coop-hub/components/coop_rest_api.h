@@ -44,21 +44,37 @@ class CoopRestHandler : public AsyncWebHandler {
     if (url == "/api/status" || url == "/api/v1/status") {
       auto& solar = CoopSolar::instance();
       auto& hub = CoopEspNowHub::instance();
+      char fixed[11][16];
+      if (!format_fixed(fixed[0], sizeof(fixed[0]), solar.get_target_hours(), 2) ||
+          !format_fixed(fixed[1], sizeof(fixed[1]), solar.get_fall_start_hours(), 2) ||
+          !format_fixed(fixed[2], sizeof(fixed[2]), solar.get_spring_stop_hours(), 2) ||
+          !format_fixed(fixed[3], sizeof(fixed[3]), solar.get_natural_daylight_hours(), 2) ||
+          !format_fixed(fixed[4], sizeof(fixed[4]), solar.get_sunrise_utc_hours(), 2) ||
+          !format_fixed(fixed[5], sizeof(fixed[5]), solar.get_sunset_utc_hours(), 2) ||
+          !format_fixed(fixed[6], sizeof(fixed[6]), solar.get_supplemental_hours(), 2) ||
+          !format_fixed(fixed[7], sizeof(fixed[7]), solar.get_scheduled_on_utc_hours(), 2) ||
+          !format_fixed(fixed[8], sizeof(fixed[8]), solar.get_scheduled_off_utc_hours(), 2) ||
+          !format_fixed(fixed[9], sizeof(fixed[9]), solar.get_latest_lux(), 2) ||
+          !format_fixed(fixed[10], sizeof(fixed[10]), solar.get_brightness_percent(), 1)) {
+        ESP_LOGE("coop_rest", "Unable to format status response values");
+        send_json(request, 500, "{\"error\":\"invalid_status_value\"}");
+        return;
+      }
       char buf[1024];
       snprintf(buf, sizeof(buf),
                "{\"api_version\":1,\"state\":\"%s\",\"fault\":\"%s\",\"sync_needed\":%s,"
                "\"last_sync\":%" PRIu32 ",\"paired_nodes\":%u,\"pairing_open\":%s,"
                "\"configured\":%s,\"manual_off\":%s,\"molt_paused\":%s,"
                "\"manual_override\":%s,\"manual_override_remaining_sec\":%" PRIu32 ","
-               "\"active_preset\":\"%s\",\"target_photoperiod_hrs\":%.2f,"
-               "\"fall_start_daylight_hrs\":%.2f,\"spring_stop_daylight_hrs\":%.2f,"
+               "\"active_preset\":\"%s\",\"target_photoperiod_hrs\":%s,"
+               "\"fall_start_daylight_hrs\":%s,\"spring_stop_daylight_hrs\":%s,"
                "\"daily_increment_min\":%u,\"dawn_fade_min\":%u,"
                "\"sunrise_overlap_min\":%u,\"custom_start_date\":\"%s\","
-               "\"natural_daylight_hrs\":%.2f,\"sunrise_utc_hr\":%.2f,"
-               "\"sunset_utc_hr\":%.2f,\"supplemental_hrs\":%.2f,"
-               "\"scheduled_on_utc_hr\":%.2f,\"scheduled_off_utc_hr\":%.2f,"
+               "\"natural_daylight_hrs\":%s,\"sunrise_utc_hr\":%s,"
+               "\"sunset_utc_hr\":%s,\"supplemental_hrs\":%s,"
+               "\"scheduled_on_utc_hr\":%s,\"scheduled_off_utc_hr\":%s,"
                "\"scheduled_active\":%s,\"lux_sensor_present\":%s,"
-               "\"latest_lux\":%.2f,\"brightness_percent\":%.1f}",
+               "\"latest_lux\":%s,\"brightness_percent\":%s}",
                solar.get_state_string().c_str(),
                solar.get_fault_string().c_str(),
                solar.is_time_sync_needed() ? "true" : "false",
@@ -71,23 +87,23 @@ class CoopRestHandler : public AsyncWebHandler {
                solar.is_manual_override_active() ? "true" : "false",
                solar.get_manual_override_remaining_seconds(),
                solar.get_active_preset_name().c_str(),
-               solar.get_target_hours(),
-               solar.get_fall_start_hours(),
-               solar.get_spring_stop_hours(),
+               fixed[0],
+               fixed[1],
+               fixed[2],
                static_cast<unsigned>(solar.get_daily_increment_minutes()),
                static_cast<unsigned>(solar.get_dawn_fade_minutes()),
                static_cast<unsigned>(solar.get_sunrise_overlap_minutes()),
                solar.get_custom_start_date().c_str(),
-               solar.get_natural_daylight_hours(),
-               solar.get_sunrise_utc_hours(),
-               solar.get_sunset_utc_hours(),
-               solar.get_supplemental_hours(),
-               solar.get_scheduled_on_utc_hours(),
-               solar.get_scheduled_off_utc_hours(),
+               fixed[3],
+               fixed[4],
+               fixed[5],
+               fixed[6],
+               fixed[7],
+               fixed[8],
                solar.is_scheduled_active() ? "true" : "false",
                solar.is_lux_sensor_present() ? "true" : "false",
-               solar.get_latest_lux(),
-               solar.get_brightness_percent());
+               fixed[9],
+               fixed[10]);
       send_json(request, 200, buf);
       return;
     }
@@ -256,6 +272,41 @@ class CoopRestHandler : public AsyncWebHandler {
   }
 
  private:
+  static bool format_fixed(char* output, size_t output_size, float value, uint8_t decimals) {
+    if (!std::isfinite(value) || decimals == 0 || decimals > 2) return false;
+
+    const uint32_t scale = decimals == 1 ? 10U : 100U;
+    const double rounded = std::floor(std::fabs(static_cast<double>(value)) * scale + 0.5);
+    if (rounded > std::numeric_limits<uint32_t>::max()) return false;
+
+    const uint32_t scaled = static_cast<uint32_t>(rounded);
+    const uint32_t whole = scaled / scale;
+    const uint32_t fraction = scaled % scale;
+    char reversed[10];
+    size_t whole_length = 0;
+    uint32_t remaining = whole;
+    do {
+      reversed[whole_length++] = static_cast<char>('0' + remaining % 10U);
+      remaining /= 10U;
+    } while (remaining > 0);
+
+    const bool negative = std::signbit(value) && scaled != 0;
+    const size_t required = static_cast<size_t>(negative) + whole_length + 1 + decimals + 1;
+    if (required > output_size) return false;
+    size_t position = 0;
+    if (negative) output[position++] = '-';
+    while (whole_length > 0) output[position++] = reversed[--whole_length];
+    output[position++] = '.';
+
+    uint32_t divisor = scale / 10U;
+    for (uint8_t i = 0; i < decimals; i++) {
+      output[position++] = static_cast<char>('0' + (fraction / divisor) % 10U);
+      divisor /= 10U;
+    }
+    output[position] = '\0';
+    return true;
+  }
+
   static bool is_authorized(AsyncWebServerRequest* request) {
     const std::string& key = id(coop_api_key);
     if (key.empty()) return false;
