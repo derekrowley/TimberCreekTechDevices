@@ -8,11 +8,10 @@ substitutions:
 esphome:
   name: $name
   friendly_name: $friendly_name
+  compile_process_limit: 1
   project:
     name: "timbercreektech.coop-light-hub"
     version: "${coop_firmware_version}"
-  platformio_options:
-    board_build.flash_mode: dio
   includes:
     - components/coop_nvs.h
     - components/solar_photoperiod.h
