@@ -9,6 +9,8 @@ esphome:
   name: $name
   friendly_name: $friendly_name
   compile_process_limit: 1
+  environment_variables:
+    ESPHOME_PCH_ENABLE: "0"
   project:
     name: "timbercreektech.coop-light-hub"
     version: "${coop_firmware_version}"
@@ -244,6 +246,25 @@ binary_sensor:
               CoopBleConfig::instance().authorize(600);
               CoopEspNowHub::instance().open_pairing_window(600);
               ESP_LOGI("coop", "10-minute ESP-NOW pairing & AP setup window opened");
+
+  - platform: template
+    id: schedule_activity_trigger
+    internal: true
+    lambda: 'return CoopSolar::instance().is_scheduled_active();'
+    update_interval: 1s
+    on_press:
+      then:
+        - homeassistant.action:
+            action: logbook.log
+            data:
+              name: "Coop Light Schedule"
+            data_template:
+              message: "{% if is_ramping %}Schedule started at ramping step {{ ramp_step }}.{% else %}Schedule started with no ramping step (full photoperiod).{% endif %}"
+            variables:
+              is_ramping: !lambda 'return CoopSolar::instance().is_ramping();'
+              ramp_step: !lambda 'return CoopSolar::instance().get_ramp_step();'
+            on_error:
+              - logger.log: "Failed to write schedule-start entry to Home Assistant Activity"
 
 remote_receiver:
   pin:

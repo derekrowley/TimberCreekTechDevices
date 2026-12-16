@@ -36,6 +36,11 @@ wifi:
 Configure `wifi_ssid` and `wifi_password` in ESPHome Builder's secrets before
 installing. Remove the `use_address` line after the initial flash.
 
+When the schedule turns on the light, the Hub writes a schedule-start entry to
+Home Assistant Activity, including the ramping step when applicable. In the
+ESPHome integration settings for the Hub, enable **Allow the device to perform
+Home Assistant actions**.
+
 When compiling from this workspace, use the local package instead so the
 firmware includes the files in this checkout:
 

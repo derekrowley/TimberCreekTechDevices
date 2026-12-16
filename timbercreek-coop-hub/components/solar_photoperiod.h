@@ -587,6 +587,8 @@ class CoopSolar {
   float get_scheduled_off_utc_hours() const { return scheduled_off_hr_; }
   float get_latest_lux() const { return latest_lux_; }
   bool is_scheduled_active() const { return scheduled_active_; }
+  bool is_ramping() const { return state_ == CycleState::RAMPING; }
+  uint16_t get_ramp_step() const { return is_ramping() ? step_idx_ + 1 : 0; }
   float get_brightness_percent() const { return brightness_scale_ * 100.0f; }
 
   std::string get_active_preset_name() const {
