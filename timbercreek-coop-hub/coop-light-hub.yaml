@@ -251,7 +251,6 @@ binary_sensor:
     id: schedule_activity_trigger
     internal: true
     lambda: 'return CoopSolar::instance().is_scheduled_active();'
-    update_interval: 1s
     on_press:
       then:
         - homeassistant.action:
