@@ -3,7 +3,7 @@
 # CoopRestApi (REST API endpoints), and CoopBleConfig (BLE provisioning and commands).
 
 substitutions:
-  coop_firmware_version: "1.0.1"
+  coop_firmware_version: "1.0.2"
 
 esphome:
   name: $name
