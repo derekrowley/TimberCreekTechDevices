@@ -153,7 +153,6 @@ class CoopRestHandler : public AsyncWebHandler {
     }
 
     if (url == "/api/manual-light" || url == "/api/v1/manual-light") {
-      ESP_LOGI("coop_rest", "We made it to the manual-light handler!");
       if (!is_authorized(request)) {
         send_json(request, 401, "{\"error\":\"unauthorized\"}");
         return;
