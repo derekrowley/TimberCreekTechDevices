@@ -3,14 +3,11 @@
 # CoopRestApi (REST API endpoints), and CoopBleConfig (BLE provisioning and commands).
 
 substitutions:
-  coop_firmware_version: "1.0.3"
+  coop_firmware_version: "1.0.4"
 
 esphome:
   name: $name
   friendly_name: $friendly_name
-  compile_process_limit: 1
-  environment_variables:
-    ESPHOME_PCH_ENABLE: "0"
   project:
     name: "timbercreektech.coop-light-hub"
     version: "${coop_firmware_version}"
