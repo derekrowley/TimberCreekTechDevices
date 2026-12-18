@@ -44,7 +44,7 @@ class CoopRestHandler : public AsyncWebHandler {
     if (url == "/api/status" || url == "/api/v1/status") {
       auto& solar = CoopSolar::instance();
       auto& hub = CoopEspNowHub::instance();
-      char fixed[11][16];
+      char fixed[13][16];
       if (!format_fixed(fixed[0], sizeof(fixed[0]), solar.get_target_hours(), 2) ||
           !format_fixed(fixed[1], sizeof(fixed[1]), solar.get_fall_start_hours(), 2) ||
           !format_fixed(fixed[2], sizeof(fixed[2]), solar.get_spring_stop_hours(), 2) ||
@@ -55,7 +55,9 @@ class CoopRestHandler : public AsyncWebHandler {
           !format_fixed(fixed[7], sizeof(fixed[7]), solar.get_scheduled_on_utc_hours(), 2) ||
           !format_fixed(fixed[8], sizeof(fixed[8]), solar.get_scheduled_off_utc_hours(), 2) ||
           !format_fixed(fixed[9], sizeof(fixed[9]), solar.get_latest_lux(), 2) ||
-          !format_fixed(fixed[10], sizeof(fixed[10]), solar.get_brightness_percent(), 1)) {
+          !format_fixed(fixed[10], sizeof(fixed[10]), solar.get_brightness_percent(), 1) ||
+          !format_fixed(fixed[11], sizeof(fixed[11]), solar.get_latitude(), 6) ||
+          !format_fixed(fixed[12], sizeof(fixed[12]), solar.get_longitude(), 6)) {
         ESP_LOGE("coop_rest", "Unable to format status response values");
         send_json(request, 500, "{\"error\":\"invalid_status_value\"}");
         return;
@@ -64,7 +66,8 @@ class CoopRestHandler : public AsyncWebHandler {
       snprintf(buf, sizeof(buf),
                "{\"api_version\":1,\"state\":\"%s\",\"fault\":\"%s\",\"sync_needed\":%s,"
                "\"last_sync\":%" PRIu32 ",\"paired_nodes\":%u,\"pairing_open\":%s,"
-               "\"configured\":%s,\"manual_off\":%s,\"molt_paused\":%s,"
+               "\"configured\":%s,\"latitude\":%s,\"longitude\":%s,"
+               "\"manual_off\":%s,\"molt_paused\":%s,"
                "\"manual_override\":%s,\"manual_override_remaining_sec\":%" PRIu32 ","
                "\"active_preset\":\"%s\",\"target_photoperiod_hrs\":%s,"
                "\"fall_start_daylight_hrs\":%s,\"spring_stop_daylight_hrs\":%s,"
@@ -82,6 +85,8 @@ class CoopRestHandler : public AsyncWebHandler {
                static_cast<unsigned>(hub.paired_peer_count()),
                hub.is_pairing_open() ? "true" : "false",
                solar.is_configured() ? "true" : "false",
+               fixed[11],
+               fixed[12],
                solar.is_manual_off() ? "true" : "false",
                solar.is_molt_paused() ? "true" : "false",
                solar.is_manual_override_active() ? "true" : "false",
@@ -272,9 +277,10 @@ class CoopRestHandler : public AsyncWebHandler {
 
  private:
   static bool format_fixed(char* output, size_t output_size, float value, uint8_t decimals) {
-    if (!std::isfinite(value) || decimals == 0 || decimals > 2) return false;
+    if (!std::isfinite(value) || decimals == 0 || decimals > 6) return false;
 
-    const uint32_t scale = decimals == 1 ? 10U : 100U;
+    uint32_t scale = 1U;
+    for (uint8_t i = 0; i < decimals; i++) scale *= 10U;
     const double rounded = std::floor(std::fabs(static_cast<double>(value)) * scale + 0.5);
     if (rounded > std::numeric_limits<uint32_t>::max()) return false;
 

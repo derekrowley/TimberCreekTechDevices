@@ -3,7 +3,7 @@
 # CoopRestApi (REST API endpoints), and CoopBleConfig (BLE provisioning and commands).
 
 substitutions:
-  coop_firmware_version: "1.0.4"
+  coop_firmware_version: "1.0.5"
 
 esphome:
   name: $name
@@ -148,6 +148,7 @@ web_server:
   id: coop_web_base
   port: 80
   local: true
+  js_include: "components/coop_gps.js"
   allowed_origins:
     - "*"
   enable_private_network_access: true
@@ -363,6 +364,28 @@ number:
     restore_value: true
     set_action:
       - lambda: 'CoopSolar::instance().set_sunrise_overlap_minutes((uint16_t)x);'
+
+  - platform: template
+    id: coop_latitude
+    name: "Coop Latitude"
+    min_value: -90.0
+    max_value: 90.0
+    step: 0.000001
+    optimistic: false
+    lambda: 'return (float)CoopSolar::instance().get_latitude();'
+    set_action:
+      - lambda: 'CoopSolar::instance().set_location(x, CoopSolar::instance().get_longitude());'
+
+  - platform: template
+    id: coop_longitude
+    name: "Coop Longitude"
+    min_value: -180.0
+    max_value: 180.0
+    step: 0.000001
+    optimistic: false
+    lambda: 'return (float)CoopSolar::instance().get_longitude();'
+    set_action:
+      - lambda: 'CoopSolar::instance().set_location(CoopSolar::instance().get_latitude(), x);'
 
 text:
   - platform: template

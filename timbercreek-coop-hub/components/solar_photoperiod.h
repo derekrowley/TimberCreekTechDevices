@@ -167,6 +167,16 @@ class CoopSolar {
     return true;
   }
 
+  bool set_location(float lat, float lon) {
+    if (!is_valid_location(lat, lon)) return false;
+    lat_ = lat;
+    lon_ = lon;
+    configured_ = true;
+    return prefs_.putFloat("lat", lat_) &&
+           prefs_.putFloat("lon", lon_) &&
+           prefs_.putBool("cfg", true);
+  }
+
   bool sync_utc_clock(uint32_t utc_epoch, const char* source) {
     if (!is_valid_epoch(utc_epoch)) return false;
     boot_epoch_ = utc_epoch;
@@ -573,6 +583,8 @@ class CoopSolar {
   bool is_configured() const { return configured_; }
   bool is_molt_paused() const { return molt_paused_; }
   bool is_lux_sensor_present() const { return lux_paired_; }
+  float get_latitude() const { return lat_; }
+  float get_longitude() const { return lon_; }
   float get_target_hours() const { return target_hrs_; }
   float get_fall_start_hours() const { return fall_start_hrs_; }
   float get_spring_stop_hours() const { return spring_stop_hrs_; }
