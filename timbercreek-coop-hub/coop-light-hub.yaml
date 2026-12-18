@@ -3,7 +3,7 @@
 # CoopRestApi (REST API endpoints), and CoopBleConfig (BLE provisioning and commands).
 
 substitutions:
-  coop_firmware_version: "1.0.5"
+  coop_firmware_version: "1.0.6"
 
 esphome:
   name: $name
@@ -148,7 +148,8 @@ web_server:
   id: coop_web_base
   port: 80
   local: true
-  js_include: "components/coop_gps.js"
+  css_include: "components/coop_web.css"
+  js_include: "components/coop_ui.js"
   allowed_origins:
     - "*"
   enable_private_network_access: true
@@ -206,7 +207,7 @@ light:
           values.as_rgbww(&r, &g, &b, &cw, &ww, false);
           CoopSolar::instance().activate_manual_override(
             r, g, b, cw, ww,
-            (uint32_t)(id(manual_override_duration_min).state * 60.0f)
+            1800
           );
     on_turn_off:
       - lambda: |-
